@@ -2,15 +2,19 @@
 // The real UI on a native LVGL display. submit() records the job and the test supplies answers.
 #include "app.h"
 #include "lvgl.h"
+#include "src/misc/lv_text_private.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static uint32_t pixels[SCREEN_H][SCREEN_W];
 static lv_indev_t *pointer;
 static lv_indev_data_t sample;
 static Job last;
 static int jobs, listen_cancels, feels[FEEL_IDLE + 1];
+static const char *dir;
 
 void submit(Job job) { last = job; jobs++; }
 void cancel_listen(void) { listen_cancels++; }
@@ -34,6 +38,7 @@ static void run(uint32_t ms)
         lv_tick_inc(10);
         ui_tick();
         lv_timer_handler();
+        lv_obj_update_layout(lv_screen_active());
     }
 }
 
@@ -45,8 +50,29 @@ static void touch(int x, int y, bool pressed)
     run(10);
 }
 
+static void tap(int x, int y)
+{
+    touch(x, y, true);
+    touch(x, y, false);
+}
+
+static void key(Key k)
+{
+    ui_key(k, true);
+    run(10);
+    ui_key(k, false);
+    run(10);
+}
+
+static void answer(bool ok)
+{
+    Answer a = {.kind = last.kind, .ok = ok, .store = {.ok = ok}};
+    ui_answer(&a);
+    run(10);
+}
+
 // A screenshot with the glass's rounded corners masked in grey.
-static void capture(const char *dir, const char *name)
+static void capture(const char *name)
 {
     char path[256];
     snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
@@ -65,9 +91,800 @@ static void capture(const char *dir, const char *name)
     assert(!fclose(f));
 }
 
+// ---- Usability rules, checked on the real objects. Later tasks call usable() on their screens. ----
+
+#define OBJECTS 400
+typedef struct { lv_obj_t *obj; lv_area_t seen; bool scrolls; } Object;
+static Object objects[OBJECTS];
+static int object_count;
+
+static bool intersect(lv_area_t *a, const lv_area_t *b)
+{
+    if (a->x1 < b->x1) a->x1 = b->x1;
+    if (a->y1 < b->y1) a->y1 = b->y1;
+    if (a->x2 > b->x2) a->x2 = b->x2;
+    if (a->y2 > b->y2) a->y2 = b->y2;
+    return a->x1 <= a->x2 && a->y1 <= a->y2;
+}
+
+// Draw order, each with the part of it that shows.
+static void collect(lv_obj_t *obj, lv_area_t clip, bool scrolls)
+{
+    if (lv_obj_is_hidden(obj)) return;
+    lv_area_t coords;
+    lv_obj_get_coords(obj, &coords);
+    if (!intersect(&clip, &coords)) return;
+    assert(object_count < OBJECTS);
+    objects[object_count++] = (Object){obj, clip, scrolls};
+    scrolls = scrolls || (lv_obj_is_scrollable(obj) && obj != lv_screen_active());
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) collect(lv_obj_get_child(obj, (int32_t)i), clip, scrolls);
+}
+
+static double luminance(lv_color_t c)
+{
+    double channel[3] = {c.red / 255.0, c.green / 255.0, c.blue / 255.0};
+    for (int i = 0; i < 3; i++)
+        channel[i] = channel[i] <= .04045 ? channel[i] / 12.92 : pow((channel[i] + .055) / 1.055, 2.4);
+    return .2126 * channel[0] + .7152 * channel[1] + .0722 * channel[2];
+}
+
+static double contrast(lv_color_t a, lv_color_t b)
+{
+    double x = luminance(a), y = luminance(b);
+    return x > y ? (x + .05) / (y + .05) : (y + .05) / (x + .05);
+}
+
+static bool opaque(lv_obj_t *obj) { return lv_obj_get_style_bg_opa(obj, LV_PART_MAIN) >= LV_OPA_50; }
+
+// The colour under the middle of object i: the last opaque thing drawn before it there.
+static lv_color_t behind(int i)
+{
+    lv_area_t a;
+    lv_obj_get_coords(objects[i].obj, &a);
+    int x = (a.x1 + a.x2) / 2, y = (a.y1 + a.y2) / 2;
+    for (int j = i - 1; j >= 0; j--) {
+        const lv_area_t *s = &objects[j].seen;
+        if (opaque(objects[j].obj) && x >= s->x1 && x <= s->x2 && y >= s->y1 && y <= s->y2)
+            return lv_obj_get_style_bg_color(objects[j].obj, LV_PART_MAIN);
+    }
+    return lv_color_black();
+}
+
+static bool on_glass(int x, int y)
+{
+    int dx = x < CORNER ? CORNER - x : x > SCREEN_W - CORNER ? x - (SCREEN_W - CORNER) : 0;
+    int dy = y < CORNER ? CORNER - y : y > SCREEN_H - CORNER ? y - (SCREEN_H - CORNER) : 0;
+    return x >= 0 && y >= 0 && x <= SCREEN_W && y <= SCREEN_H && dx * dx + dy * dy <= (CORNER + 1) * (CORNER + 1);
+}
+
+// Whether a box with corners of radius r lies on the glass.
+static bool shape_on_glass(const lv_area_t *a, int r)
+{
+    int most = (a->x2 - a->x1 + 1) / 2 < (a->y2 - a->y1 + 1) / 2 ? (a->x2 - a->x1 + 1) / 2 : (a->y2 - a->y1 + 1) / 2;
+    if (r > most) r = most;
+    for (int i = 0; i < 4; i++) {
+        int cx = i & 1 ? a->x2 + 1 - r : a->x1 + r, cy = i & 2 ? a->y2 + 1 - r : a->y1 + r;
+        // the point of this corner's arc that is furthest towards the glass's corner
+        double gx = i & 1 ? SCREEN_W - CORNER : CORNER, gy = i & 2 ? SCREEN_H - CORNER : CORNER;
+        bool outward = (i & 1 ? cx > gx : cx < gx) && (i & 2 ? cy > gy : cy < gy);
+        if (outward && hypot(cx - gx, cy - gy) + r > CORNER + 1) return false;
+    }
+    return a->x1 >= 0 && a->y1 >= 0 && a->x2 < SCREEN_W && a->y2 < SCREEN_H;
+}
+
+#define CHECK(ok, ...) do { if (!(ok)) { printf("%s: ", screen); printf(__VA_ARGS__); puts(""); bad++; } } while (0)
+
+static int check_label(const char *screen, int i)
+{
+    int bad = 0;
+    lv_obj_t *o = objects[i].obj;
+    const char *text = lv_label_get_text(o);
+    const lv_font_t *font = lv_obj_get_style_text_font(o, LV_PART_MAIN);
+    int letter = lv_obj_get_style_text_letter_space(o, LV_PART_MAIN);
+    int line = lv_obj_get_style_text_line_space(o, LV_PART_MAIN);
+    lv_area_t a;
+    lv_obj_get_content_coords(o, &a);
+    int width = lv_area_get_width(&a), height = lv_area_get_height(&a);
+    lv_point_t size;
+    lv_text_get_size(&size, text, font, letter, line, width, LV_TEXT_FLAG_NONE);
+    bool dots = lv_label_get_long_mode(o) == LV_LABEL_LONG_MODE_DOTS;
+    CHECK(lv_font_get_line_height(font) >= 24, "'%s' is smaller than 24 px", text);
+    if (!dots) {
+        CHECK(size.x <= width && size.y <= height, "'%s' is clipped: %dx%d in %dx%d", text, (int)size.x,
+              (int)size.y, width, height);
+        char word[128];
+        for (const char *p = text; *p; p += strcspn(p, " \n"), p += strspn(p, " \n")) {
+            snprintf(word, sizeof word, "%.*s", (int)strcspn(p, " \n"), p);
+            lv_point_t w;
+            lv_text_get_size(&w, word, font, letter, line, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            CHECK(w.x <= width, "'%s' breaks inside a word", text);
+        }
+    }
+    uint32_t at = 0, c;
+    while ((c = lv_text_encoded_next(text, &at))) {
+        lv_font_glyph_dsc_t glyph;
+        if (c != '\n') CHECK(lv_font_get_glyph_dsc(font, &glyph, c, 0) && !glyph.is_placeholder, "'%s' lacks a glyph", text);
+    }
+    int x = (a.x1 + a.x2 + 1 - (size.x < width ? size.x : width)) / 2, right = x + (size.x < width ? size.x : width);
+    int y2 = a.y1 + (size.y < height ? size.y : height);
+    if (!objects[i].scrolls)
+        CHECK(on_glass(x, a.y1 + 4) && on_glass(right, a.y1 + 4) && on_glass(x, y2 - 4) && on_glass(right, y2 - 4),
+              "'%s' runs off the glass", text);
+    double ratio = contrast(lv_obj_get_style_text_color(o, LV_PART_MAIN), behind(i));
+    CHECK(ratio >= 4.5, "'%s' has contrast %.2f", text, ratio);
+    return bad;
+}
+
+static void usable(const char *screen)
+{
+    int bad = 0;
+    lv_obj_update_layout(lv_screen_active());
+    object_count = 0;
+    collect(lv_screen_active(), (lv_area_t){0, 0, SCREEN_W - 1, SCREEN_H - 1}, false);
+    for (int i = 1; i < object_count; i++) {
+        lv_obj_t *o = objects[i].obj, *parent = lv_obj_get_parent(o);
+        lv_area_t a;
+        lv_obj_get_coords(o, &a);
+        if (lv_obj_check_type(o, &lv_label_class)) bad += check_label(screen, i);
+        if (lv_obj_check_type(o, &lv_image_class)) {
+            double ratio = contrast(lv_obj_get_style_image_recolor(o, LV_PART_MAIN), behind(i));
+            CHECK(ratio >= 3, "an icon at %d,%d has contrast %.2f", (int)a.x1, (int)a.y1, ratio);
+        }
+        // a label or an icon stays inside the button it names
+        if (lv_obj_is_clickable(parent) && parent != lv_screen_active()) {
+            lv_area_t p;
+            lv_obj_get_coords(parent, &p);
+            CHECK(a.x1 >= p.x1 && a.y1 >= p.y1 && a.x2 <= p.x2 && a.y2 <= p.y2,
+                  "something sticks out of the button at %d,%d", (int)p.x1, (int)p.y1);
+        }
+        if (!lv_obj_is_clickable(o)) continue;
+        int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+        CHECK(w >= 88 && h >= 88, "target at %d,%d is %dx%d", (int)a.x1, (int)a.y1, w, h);
+        for (int j = i + 1; j < object_count; j++) {
+            if (!lv_obj_is_clickable(objects[j].obj)) continue;
+            const lv_area_t *p = &objects[i].seen, *q = &objects[j].seen;
+            int dx = q->x1 - p->x2 - 1 > p->x1 - q->x2 - 1 ? q->x1 - p->x2 - 1 : p->x1 - q->x2 - 1;
+            int dy = q->y1 - p->y2 - 1 > p->y1 - q->y2 - 1 ? q->y1 - p->y2 - 1 : p->y1 - q->y2 - 1;
+            CHECK(dx >= 8 || dy >= 8, "targets at %d,%d and %d,%d are too close", (int)p->x1, (int)p->y1,
+                  (int)q->x1, (int)q->y1);
+        }
+        bool border = lv_obj_get_style_border_width(o, LV_PART_MAIN) > 0;
+        if (!opaque(o) && !border) continue;
+        if (!objects[i].scrolls)
+            CHECK(shape_on_glass(&a, lv_obj_get_style_radius(o, LV_PART_MAIN)), "button at %d,%d is cut by the glass",
+                  (int)a.x1, (int)a.y1);
+        lv_color_t back = behind(i);
+        double fill = opaque(o) ? contrast(lv_obj_get_style_bg_color(o, LV_PART_MAIN), back) : 1;
+        double rim = border ? contrast(lv_obj_get_style_border_color(o, LV_PART_MAIN), back) : 1;
+        // a key set into a pad is told apart by its own ring
+        CHECK(fill >= 2.95 || rim >= 2.95, "button edge at %d,%d has contrast %.2f", (int)a.x1, (int)a.y1,
+              fill > rim ? fill : rim);
+    }
+    assert(!bad);
+}
+
+// The same rules with every button held down.
+static void usable_pressed(const char *screen)
+{
+    object_count = 0;
+    collect(lv_screen_active(), (lv_area_t){0, 0, SCREEN_W - 1, SCREEN_H - 1}, false);
+    static lv_obj_t *buttons[OBJECTS];
+    int n = 0;
+    for (int i = 1; i < object_count; i++)
+        if (lv_obj_is_clickable(objects[i].obj)) buttons[n++] = objects[i].obj;
+    for (int i = 0; i < n; i++) lv_obj_set_state(buttons[i], LV_STATE_PRESSED, true);
+    usable(screen);
+    for (int i = 0; i < n; i++) lv_obj_set_state(buttons[i], LV_STATE_PRESSED, false);
+}
+
+// A screen that must pass the rules and is worth looking at.
+static void shot(const char *name)
+{
+    run(20);
+    usable(name);
+    capture(name);
+    usable_pressed(name);
+}
+
+// ---- Fixtures ----
+
+static void learn(Remote *r, const char *id, int count)
+{
+    static int next;
+    Signal s[2];
+    for (int i = 0; i < 2; i++) {
+        uint16_t us[] = {9000, 4500, (uint16_t)(600 + next++), 560};
+        bool ok = signal_set(&s[i], us, 4);
+        assert(ok);
+    }
+    bool ok = remote_set(r, id, s, count);
+    assert(ok);
+}
+
+// ids: space separated, NULL for every slot of the kind.
+static Remote *make(Kind kind, const char *name, const char *ids)
+{
+    Remote *r = calloc(1, sizeof *r);
+    assert(r);
+    r->kind = kind;
+    r->sends = 1;
+    snprintf(r->name, sizeof r->name, "%s", name);
+    if (!ids)
+        for (int i = 0; i < LAYOUTS[kind].count; i++) learn(r, LAYOUTS[kind].slots[i].id, 1);
+    else
+        for (const char *p = ids; *p; p += strspn(p, " ")) {
+            char id[LABEL_MAX + 3];
+            int n = (int)strcspn(p, " ");
+            snprintf(id, sizeof id, "%.*s", n, p);
+            for (char *c = id; *c; c++)
+                if (*c == '_' && !strncmp(id, "x:", 2)) *c = ' ';
+            learn(r, id, 1);
+            p += n;
+        }
+    return r;
+}
+
+// Restarts the app on a library.
+static void boot(StoreResult store, int count, Remote **remotes)
+{
+    touch(0, 0, false);
+    ui_start();
+    run(20);
+    assert(last.kind == JOB_LOAD && last.library);
+    for (int i = 0; i < count; i++) last.library->items[i] = remotes[i];
+    last.library->count = count;
+    Answer a = {.kind = JOB_LOAD, .ok = true, .store = store};
+    ui_answer(&a);
+    run(20);
+    jobs = listen_cancels = 0;
+    memset(feels, 0, sizeof feels);
+}
+
+static const StoreResult FINE = {.ok = true};
+
+typedef struct { int x, y; lv_obj_t *obj; } Spot;
+
+static lv_obj_t *object_at(lv_obj_t *from, int x, int y, int w, int h)
+{
+    lv_area_t a;
+    lv_obj_get_coords(from, &a);
+    if (lv_obj_is_clickable(from) && a.x1 == x && a.y1 == y && lv_area_get_width(&a) == w && lv_area_get_height(&a) == h)
+        return from;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(from); i++) {
+        lv_obj_t *found = object_at(lv_obj_get_child(from, (int32_t)i), x, y, w, h);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+// The drawn button for a slot, on the page shown; NULL id is More.
+static Spot spot(const Remote *r, int page, const char *id)
+{
+    Placed placed[PLACED_MAX];
+    int n = layout_place(r, page, placed);
+    for (int i = 0; i < n; i++) {
+        const Placed *p = &placed[i];
+        if (id ? !p->slot || strcmp(p->slot->id, id) : p->slot != NULL) continue;
+        lv_obj_t *obj = object_at(lv_screen_active(), p->x, p->y, p->w, p->h);
+        if (!obj) printf("%s not drawn at %d,%d %dx%d, page %d\n", id ? id : "More", p->x, p->y, p->w, p->h, page);
+        assert(obj);
+        return (Spot){p->x + p->w / 2, p->y + p->h / 2, obj};
+    }
+    printf("no slot %s on page %d\n", id ? id : "More", page);
+    assert(0);
+    return (Spot){0};
+}
+
+static void tap_slot(const Remote *r, int page, const char *id)
+{
+    Spot s = spot(r, page, id);
+    tap(s.x, s.y);
+}
+
+static lv_obj_t *find_label(lv_obj_t *from, const char *text)
+{
+    if (lv_obj_check_type(from, &lv_label_class) && !lv_obj_is_hidden(from) && strstr(lv_label_get_text(from), text))
+        return from;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(from); i++) {
+        lv_obj_t *found = find_label(lv_obj_get_child(from, (int32_t)i), text);
+        if (found && !lv_obj_is_hidden(lv_obj_get_parent(found))) return found;
+    }
+    return NULL;
+}
+
+static bool says(const char *text) { return find_label(lv_screen_active(), text) != NULL; }
+
+static void tap_text(const char *text)
+{
+    lv_obj_t *label = find_label(lv_screen_active(), text);
+    assert(label);
+    lv_area_t a;
+    lv_obj_get_coords(lv_obj_get_parent(label), &a);
+    tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+}
+
+static int clickables(lv_obj_t *from)
+{
+    int n = from != lv_screen_active() && lv_obj_is_clickable(from);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(from); i++) n += clickables(lv_obj_get_child(from, (int32_t)i));
+    return n;
+}
+
+static bool is_colour(lv_obj_t *obj, uint32_t colour)
+{
+    return lv_color_eq(lv_obj_get_style_bg_color(obj, LV_PART_MAIN), lv_color_hex(colour));
+}
+
+static void go_home(void) { tap(ARROW_X, ARROW_Y); }
+
+// ---- Tests ----
+
+static void test_slots(void)
+{
+    for (int k = 0; k < OTHER; k++) {
+        Remote *r = make((Kind)k, LAYOUTS[k].name, NULL);
+        boot(FINE, 1, &r);
+        tap_text(LAYOUTS[k].name);
+        r->sends = 3;
+        int seen = 0;
+        for (int page = 0; page < layout_pages(r); page++) {
+            char name[32];
+            snprintf(name, sizeof name, "%s%s", LAYOUTS[k].id, page ? "_page2" : "");
+            shot(name);
+            Placed placed[PLACED_MAX];
+            int n = layout_place(r, page, placed);
+            for (int i = 0; i < n; i++) {
+                if (!placed[i].slot) continue;
+                const char *id = placed[i].slot->id;
+                int before = jobs;
+                tap_slot(r, page, id);
+                assert(jobs == before + 1 && last.kind == JOB_SEND && last.remote == r && last.sends == 3);
+                assert(last.signal == &remote_button(r, id)->signal[0]);
+                const char *blue = layout_key(r, K_ACTION), *red = layout_key(r, K_BACK);
+                Spot s = spot(r, page, id);
+                assert(is_colour(s.obj, COLOR_BLUE) == (blue && !strcmp(blue, id)));
+                assert(is_colour(s.obj, COLOR_RED) == (red && !strcmp(red, id)));
+                answer(true);
+                seen++;
+            }
+            if (layout_pages(r) > 1) tap_text("More");
+        }
+        assert(seen == LAYOUTS[k].count);
+        // More came round to page 1
+        if (layout_pages(r) > 1) spot(r, 0, NULL);
+    }
+}
+
+static void test_keys(void)
+{
+    static const char *const sets[] = {NULL, "power mute vol_up", "power", "input"};
+    for (int k = 0; k < OTHER; k++) {
+        for (int set = 0; set < 4; set++) {
+            if (set && k != TV) continue;
+            for (int which = 0; which < K_NONE; which++) {
+                Remote *r = make((Kind)k, "Keys", sets[set]);
+                boot(FINE, 1, &r);
+                tap_text("Keys");
+                jobs = 0;
+                const char *id = layout_key(r, (Key)which);
+                key((Key)which);
+                if (id) {
+                    assert(jobs == 1 && last.kind == JOB_SEND && last.signal == &remote_button(r, id)->signal[0]);
+                } else if (which == K_BACK) {
+                    assert(jobs == 1 && last.kind == JOB_SYNC && says("Add"));
+                } else assert(!jobs && says("Keys"));
+            }
+        }
+    }
+}
+
+static void test_hold(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    jobs = 0;
+    memset(feels, 0, sizeof feels);
+
+    // touch: nothing until 150 ms, then one send and another after each answer
+    Spot s = spot(r, 0, "vol_up");
+    touch(s.x, s.y, true);
+    run(100);
+    assert(!jobs);
+    run(80);
+    assert(jobs == 1);
+    const Signal *first = last.signal;
+    for (int i = 0; i < 3; i++) {
+        answer(true);
+        assert(last.signal == first);
+    }
+    assert(jobs == 4);
+    touch(s.x, s.y, false);
+    answer(true);
+    assert(jobs == 4 && feels[FEEL_PRESS] == 1 && feels[FEEL_SENT] == 1);
+    run(400);
+    assert(feels[FEEL_IDLE] >= 1);
+
+    // a physical key sends on press and repeats while held
+    jobs = 0;
+    ui_key(K_UP, true);
+    assert(jobs == 1);   // TV with arrows: Up is the arrow
+    run(200);
+    for (int i = 0; i < 3; i++) answer(true);
+    assert(jobs == 4);
+    ui_key(K_UP, false);
+    answer(true);
+    assert(jobs == 4);
+
+    // a short key press is one send, even when the answer comes back first
+    jobs = 0;
+    ui_key(K_UP, true);
+    answer(true);
+    ui_key(K_UP, false);
+    run(300);
+    assert(jobs == 1);
+
+    // a long one repeats even when the answer came back before 150 ms
+    jobs = 0;
+    ui_key(K_UP, true);
+    answer(true);
+    run(200);
+    assert(jobs == 2);
+    ui_key(K_UP, false);
+    answer(true);
+
+    // power never repeats
+    jobs = 0;
+    s = spot(r, 0, "power");
+    touch(s.x, s.y, true);
+    run(400);
+    answer(true);
+    run(300);
+    touch(s.x, s.y, false);
+    answer(true);
+    assert(jobs == 1);
+}
+
+static void test_two_signals(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    learn(r, "vol_up", 2);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    jobs = 0;
+    Button *b = remote_button(r, "vol_up");
+    tap_slot(r, 0, "vol_up");
+    assert(last.signal == &b->signal[0]);
+    answer(true);
+    tap_slot(r, 0, "vol_up");
+    assert(last.signal == &b->signal[1]);
+    answer(true);
+    Spot s = spot(r, 0, "vol_up");
+    touch(s.x, s.y, true);
+    run(200);
+    for (int i = 0; i < 3; i++) {
+        answer(true);
+        assert(last.signal == &b->signal[0]);
+    }
+    touch(s.x, s.y, false);
+    answer(true);
+}
+
+static void test_slide_and_swipe(void)
+{
+    Remote *remotes[] = {make(TV, "First", NULL), make(FAN, "Second", NULL)};
+    boot(FINE, 2, remotes);
+    tap_text("First");
+    jobs = 0;
+
+    // sliding off a held button stops it
+    Spot s = spot(remotes[0], 0, "vol_up");
+    touch(s.x, s.y, true);
+    run(200);
+    assert(jobs == 1);
+    touch(s.x + 10, s.y + 140, true);
+    answer(true);
+    touch(s.x + 10, s.y + 140, false);
+    assert(jobs == 1);
+    // and before it started, nothing is sent at all
+    s = spot(remotes[0], 0, "power");
+    touch(s.x, s.y, true);
+    touch(s.x, s.y + 100, true);
+    touch(s.x, s.y + 100, false);
+    assert(jobs == 1);
+
+    // a swipe from a button changes remote and sends nothing, however slow
+    s = spot(remotes[0], 0, "vol_up");
+    for (int back = 0; back < 2; back++) {
+        int dx = back ? 20 : -20;
+        touch(250, 200, true);
+        for (int i = 1; i <= 5; i++) {
+            touch(250 + i * dx, 200, true);
+            run(60);
+        }
+        touch(250 + 5 * dx, 200, false);
+        assert(jobs == 1 && says(back ? "First" : "Second"));
+    }
+    // a vol button too
+    touch(s.x, s.y, true);
+    touch(s.x + 40, s.y, true);
+    touch(s.x + 80, s.y, true);
+    run(300);
+    touch(s.x + 80, s.y, false);
+    assert(jobs == 1 && says("Second"));
+
+    // a thumb brushing the glass by the D-pad does nothing
+    touch(496, 200, true);
+    for (int i = 1; i <= 6; i++) touch(496 - i * 25, 200, true);
+    run(300);
+    touch(346, 200, false);
+    assert(jobs == 1 && says("Second"));
+}
+
+static void test_busy_and_failure(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    jobs = 0;
+    tap_slot(r, 0, "power");
+    tap_slot(r, 0, "mute");
+    key(K_ACTION);
+    go_home();
+    answer(true);
+    run(300);
+    assert(jobs == 1 && !says("Add"));
+
+    // a press that began during a send does nothing when released after it
+    tap_slot(r, 0, "power");
+    Spot s = spot(r, 0, "mute");
+    touch(s.x, s.y, true);
+    answer(true);
+    touch(s.x, s.y, false);
+    assert(jobs == 2);
+
+    memset(feels, 0, sizeof feels);
+    jobs = 0;
+    s = spot(r, 0, "vol_down");
+    touch(s.x, s.y, true);
+    run(200);
+    answer(false);
+    assert(says("Could not send"));
+    shot("failed");
+    run(200);
+    touch(s.x, s.y, false);
+    assert(jobs == 1 && feels[FEEL_FAILED] == 1 && feels[FEEL_PRESS] == 1 && !feels[FEEL_SENT]);
+    int idle = feels[FEEL_IDLE];
+    run(3000);
+    assert(!says("Could not send") && feels[FEEL_IDLE] > idle && says("TV"));
+}
+
+static void test_pressed_look(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    jobs = 0;
+    static const char *const ids[] = {"vol_up", "power", "back"};
+    for (int i = 0; i < 3; i++) {
+        Spot s = spot(r, 0, ids[i]);
+        lv_color_t rest = lv_obj_get_style_bg_color(s.obj, LV_PART_MAIN);
+        lv_opa_t opa = lv_obj_get_style_bg_opa(s.obj, LV_PART_MAIN);
+        touch(s.x, s.y, true);
+        assert(!jobs || i);
+        assert(!lv_color_eq(rest, lv_obj_get_style_bg_color(s.obj, LV_PART_MAIN)) ||
+               opa != lv_obj_get_style_bg_opa(s.obj, LV_PART_MAIN));
+        if (i == 0) capture("pressed");
+        touch(s.x, s.y, false);
+        answer(true);
+        jobs = 0;
+    }
+    // a physical key lights its button too
+    tap_slot(r, 0, NULL);
+    Spot s = spot(r, 1, "up");
+    ui_key(K_UP, true);
+    run(10);
+    assert(lv_obj_has_state(s.obj, LV_STATE_PRESSED));
+    ui_key(K_UP, false);
+    assert(!lv_obj_has_state(s.obj, LV_STATE_PRESSED));
+    answer(true);
+}
+
+static void test_partial(void)
+{
+    static const struct { const char *name, *ids; } cases[] = {
+        {"tv_power_volume", "power vol_up vol_down"},
+        {"tv_no_arrows", "power input mute back home menu vol_up vol_down ch_up ch_down"},
+        {"tv_volume", "vol_up vol_down"},
+    };
+    for (int i = 0; i < 3; i++) {
+        Remote *r = make(TV, "TV", cases[i].ids);
+        boot(FINE, 1, &r);
+        tap_text("TV");
+        jobs = 0;
+        shot(cases[i].name);
+        // only what was learned, and the arrow
+        Placed placed[PLACED_MAX];
+        assert(clickables(lv_screen_active()) == layout_place(r, 0, placed) + 1);
+        for (int y = 100; y < 400; y += 20)
+            for (int x = 20; x < 480; x += 20) {
+                int hit = 0;
+                for (int p = 0; p < layout_place(r, 0, placed); p++)
+                    hit |= x >= placed[p].x && x < placed[p].x + placed[p].w && y >= placed[p].y &&
+                           y < placed[p].y + placed[p].h;
+                if (!hit) tap(x, y);
+            }
+        assert(!jobs);
+    }
+    Remote *r = make(TV, "Bedroom", "");
+    boot(FINE, 1, &r);
+    tap_text("Bedroom");
+    assert(says("Learn buttons") && says("top edge"));
+    shot("nothing_learned");
+    jobs = 0;
+    key(K_BACK);
+    assert(says("Add") && jobs == 1 && last.kind == JOB_SYNC);
+}
+
+#define EXTRAS "x:1 x:2 x:Netflix x:Subtitles x:Sleep_timer x:Picture_mode x:Input_HDMI_2_console x:Guide x:Info"
+
+static void test_grid(void)
+{
+    Remote *tv = make(TV, "TV", "power vol_up vol_down " EXTRAS);
+    boot(FINE, 1, &tv);
+    tap_text("TV");
+    jobs = 0;
+    tap_slot(tv, 0, NULL);
+    assert(says("Netflix"));
+    shot("grid");
+    tap_text("Netflix");
+    assert(jobs == 1 && last.signal == &remote_button(tv, "x:Netflix")->signal[0]);
+    answer(true);
+    // the D-pad moves the selection and blue sends it
+    key(K_RIGHT);
+    key(K_DOWN);
+    key(K_DOWN);
+    key(K_DOWN);
+    shot("grid_scrolled");
+    key(K_ACTION);
+    assert(jobs == 2 && last.signal == &tv->buttons[3 + 7].signal[0]);   // the eighth: right, then three down
+    answer(true);
+    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Guide")), COLOR_BLUE));
+    // red goes back to the main page, More does too
+    key(K_BACK);
+    assert(jobs == 2 && !says("Netflix"));
+    tap_slot(tv, 0, NULL);
+    tap_text("More");
+    assert(jobs == 2 && !says("Netflix"));
+
+    Remote *other = make(OTHER, "Projector", "x:Power x:Source x:Screen_up x:Screen_down x:Menu");
+    boot(FINE, 1, &other);
+    tap_text("Projector");
+    jobs = 0;
+    shot("other");
+    assert(!says("More"));
+    key(K_RIGHT);
+    key(K_ACTION);
+    assert(jobs == 1 && last.signal == &other->buttons[1].signal[0]);
+    answer(true);
+    key(K_BACK);
+    assert(says("Add") && last.kind == JOB_SYNC);
+}
+
+static void test_home(void)
+{
+    ui_start();
+    run(20);
+    shot("loading");
+    jobs = 0;
+    key(K_ACTION);
+    tap(251, 205);
+    assert(!jobs);
+
+    boot(FINE, 0, NULL);
+    assert(says("Add remote") && !says("Restore") && clickables(lv_screen_active()) == 1);
+    shot("home_empty");
+    tap_text("Add remote");
+    assert(!jobs && feels[FEEL_PRESS] == 1);
+
+    boot((StoreResult){.ok = true, .can_restore = true}, 0, NULL);
+    assert(says("Restore from SD"));
+    shot("home_restore");
+    tap_text("Restore from SD");
+    assert(jobs == 1 && last.kind == JOB_RESTORE && last.library);
+    answer(false);
+    assert(says("Could not restore"));
+    shot("home_restore_failed");
+
+    boot((StoreResult){.ok = true, .damaged = 1}, 0, NULL);
+    assert(says("1 remote could not be read"));
+    shot("home_damaged");
+
+    Remote *four[] = {make(TV, "TV", NULL), make(SOUNDBAR, "Soundbar", NULL), make(FAN, "Fan", NULL),
+                      make(LIGHTS, "Lights", NULL)};
+    boot((StoreResult){.ok = true, .can_restore = true}, 4, four);
+    assert(!says("Restore"));
+    shot("home");
+
+    Remote *two[] = {make(TV, "TV", NULL), make(OTHER, "Projector", "x:Power")};
+    boot(FINE, 2, two);
+    shot("home_two");
+
+    Remote *full[REMOTES_MAX];
+    for (int i = 0; i < REMOTES_MAX; i++) {
+        static const char *const names[] = {"TV", "Living room soundbar", "Ceiling fan", "Desk lamp", "Projector"};
+        full[i] = make((Kind)(i % KIND_COUNT), names[i % 5], NULL);
+    }
+    boot((StoreResult){.ok = true, .damaged = 2, .backup_failed = true}, REMOTES_MAX, full);
+    assert(says("2 remotes could not be read") && !says("Add\n"));
+    shot("home_full");
+    key(K_DOWN);
+    for (int i = 0; i < 6; i++) key(K_DOWN);
+    shot("home_full_scrolled");
+
+    boot((StoreResult){.ok = true, .backup_failed = true}, 4, (Remote *[]){
+        make(TV, "TV", NULL), make(SOUNDBAR, "Soundbar", NULL), make(FAN, "Fan", NULL), make(LIGHTS, "Lights", NULL)});
+    assert(says("backup"));
+    shot("home_backup");
+
+    // the D-pad selects and blue opens; going back asks for a sync, once nothing else is pending
+    Remote *pair[] = {make(TV, "Alpha", NULL), make(TV, "Beta", NULL)};
+    boot(FINE, 2, pair);
+    key(K_RIGHT);
+    shot("home_focus");
+    key(K_RIGHT);
+    key(K_ACTION);
+    assert(says("Beta") && !says("Alpha") && !jobs);
+    go_home();
+    assert(jobs == 1 && last.kind == JOB_SYNC && last.library);
+    tap_text("Alpha");
+    jobs = 0;
+    tap_slot(pair[0], 0, "power");
+    assert(!jobs);   // the sync is still out
+    Spot waiting = spot(pair[0], 0, "mute");
+    touch(waiting.x, waiting.y, true);
+    assert(!lv_obj_has_state(waiting.obj, LV_STATE_PRESSED));
+    touch(waiting.x, waiting.y, false);
+    go_home();
+    answer(true);
+    assert(jobs == 1 && last.kind == JOB_SYNC);
+    answer(true);
+}
+
+static void test_scroll_and_touch_grid(void)
+{
+    Remote *full[REMOTES_MAX];
+    for (int i = 0; i < REMOTES_MAX; i++) full[i] = make(TV, "TV", "power");
+    boot(FINE, REMOTES_MAX, full);
+    // dragging the list scrolls it and opens nothing
+    touch(120, 340, true);
+    for (int i = 1; i <= 8; i++) touch(120, 340 - i * 20, true);
+    touch(120, 180, false);
+    run(500);
+    assert(says("Remotes") && !jobs);
+
+    // a grid used by touch leaves no D-pad ring behind on Home
+    Remote *r = make(OTHER, "Projector", "x:Power");
+    boot(FINE, 1, &r);
+    tap_text("Projector");
+    go_home();
+    lv_obj_t *tile = lv_obj_get_parent(find_label(lv_screen_active(), "Projector"));
+    assert(!lv_obj_has_state(tile, LV_STATE_CHECKED));
+}
+
+static void test_long_name(void)
+{
+    Remote *r = make(SOUNDBAR, "Upstairs bedroom speaker", NULL);
+    boot(FINE, 1, &r);
+    shot("home_long_name");
+    tap_text("Upstairs");
+    shot("long_name");
+}
+
 int main(int argc, char **argv)
 {
-    const char *dir = argc > 1 ? argv[1] : "build-sim";
+    dir = argc > 1 ? argv[1] : "build-sim";
+    setvbuf(stdout, NULL, _IONBF, 0);
     lv_init();
     lv_display_t *display = lv_display_create(SCREEN_W, SCREEN_H);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_XRGB8888);
@@ -78,16 +895,20 @@ int main(int argc, char **argv)
     lv_indev_set_read_cb(pointer, read_touch);
     lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
 
-    ui_start();
-    run(50);
-    assert(jobs == 1 && last.kind == JOB_LOAD && last.library && !last.library->count);
-    Answer loaded = {.kind = JOB_LOAD, .ok = true, .store = {.ok = true}};
-    ui_answer(&loaded);
-    touch(SCREEN_W / 2, SCREEN_H / 2, true);
-    touch(SCREEN_W / 2, SCREEN_H / 2, false);
-    capture(dir, "blank");
-    assert(jobs == 1 && !listen_cancels && !feels[FEEL_PRESS]);
+    test_home();
+    test_slots();
+    test_keys();
+    test_hold();
+    test_two_signals();
+    test_slide_and_swipe();
+    test_busy_and_failure();
+    test_pressed_look();
+    test_partial();
+    test_grid();
+    test_scroll_and_touch_grid();
+    test_long_name();
 
+    assert(!listen_cancels);
     puts("UI tests passed");
     lv_deinit();
     return 0;

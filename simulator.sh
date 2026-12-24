@@ -23,9 +23,11 @@ cmake -G Ninja -S "$lv" -B build-sim/lv -DLV_CONF_SKIP=ON -DCONFIG_LV_BUILD_DEMO
     -DCONFIG_LV_USE_THORVG=OFF -DLV_BUILD_INSTALL=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     "-DCMAKE_C_FLAGS=${flags[*]}" >/dev/null
 cmake --build build-sim/lv --parallel 4 | tail -1
-common=(-std=c11 -g -O1 -Wall -Wextra -Werror -I main -I "$lv" "${flags[@]}"
+kui=managed_components/kodediy__kui
+common=(-std=c11 -g -O1 -Wall -Wextra -Werror -I main -I "$lv" -I "$kui/core/include" "${flags[@]}"
         main/ir_signal.c main/remote.c main/ui.c
-        "$fonts"/kui_font_{title,name,button,body,digits_26,digits_28,digits_34}.c)
+        "$fonts"/kui_font_{title,name,button,digits_26,digits_28,digits_34}.c
+        "$kui"/images/src/kui_glyph_{power_40,spk0_40,spk2_40,sun3_40,apps_30,chev_l_30}.c)
 if [[ ${1:-} == --test ]]; then
     cc "${common[@]}" test/test_ui.c build-sim/lv/liblvgl.a -lm -o build-sim/test_ui
     build-sim/test_ui build-sim
