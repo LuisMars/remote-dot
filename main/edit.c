@@ -521,14 +521,14 @@ static void title(const char *s)
 {
     lv_obj_t *o;
     int height = name_text(lv_screen_active(), s, &kui_font_name, TITLE_W, 1, &o);
-    lv_obj_set_style_text_color(o, lv_color_hex(TEXT), 0);
+    lv_obj_set_style_text_color(o, lv_color_hex(skin->text), 0);
     lv_obj_set_pos(o, TITLE_X, ARROW_Y - height / 2);
 }
 
 static void red_rim(lv_obj_t *o)
 {
     lv_obj_set_style_border_width(o, 3, 0);
-    lv_obj_set_style_border_color(o, lv_color_hex(COLOR_RED), 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(skin->red), 0);
 }
 
 // A wide key with an icon and what it does, in Edit and on a button's screen.
@@ -578,8 +578,8 @@ static void menu_screen(void)
         lv_obj_align(text(o, e.remote->sends > 1 ? "Send each press: 3 times" : "Send each press: once",
                           &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -16);
         lv_obj_t *hint = text(o, "3 times if presses are missed", &kui_font_button, LV_SIZE_CONTENT);
-        lv_obj_set_style_text_color(hint, lv_color_hex(MUTED), 0);
-        lv_obj_set_style_text_color(hint, lv_color_hex(INK), LV_STATE_PRESSED);
+        lv_obj_set_style_text_color(hint, lv_color_hex(skin->key_muted), 0);
+        lv_obj_set_style_text_color(hint, lv_color_hex(skin->pushed_text), LV_STATE_PRESSED);
         lv_obj_align(hint, LV_ALIGN_CENTER, 0, 18);
     }
     scroll(e.column, e.menu_y, chosen);
@@ -595,8 +595,7 @@ static void list_screen(void)
     for (int i = 0; i < n; i++) {
         lv_obj_t *o = screen_item(e.column, B_FIRST + order[i], LOOK_KEY, i % 2 * (TILE_W + 8), i / 2 * (TILE_H + 8),
                                   TILE_W, TILE_H);
-        lv_obj_set_style_bg_color(o, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
-        lv_obj_set_style_border_color(o, lv_color_hex(TEXT), LV_STATE_CHECKED);
+        choosable(o);
         const char *id = e.remote->buttons[order[i]].id;
         named_face(o, id, label_of(e.remote, id), TILE_W);
         if (i != e.cell) continue;
@@ -613,9 +612,7 @@ static void confirm_screen(void)
     for (int i = 0; i < 2; i++) {
         lv_obj_t *o = screen_button(CHOICES[i].what, LOOK_KEY, CHOICES[i].x, 236, 184, 120);
         if (i) red_rim(o);
-        lv_obj_set_style_bg_color(o, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_CHECKED);
-        lv_obj_set_style_border_color(o, lv_color_hex(TEXT), LV_STATE_CHECKED);
+        choosable(o);
         lv_obj_set_state(o, LV_STATE_CHECKED, i == e.choice);
         put_word(o, CHOICES[i].word, &kui_font_name);
     }
@@ -623,7 +620,7 @@ static void confirm_screen(void)
     char question[96];
     if (*e.id) snprintf(question, sizeof question, "Delete %s?", label_of(e.remote, e.id));
     else snprintf(question, sizeof question, "Delete %s and its SD backup?", e.remote->name);
-    words(question, &kui_font_title, TEXT, SCREEN_W / 2, 146, 400);
+    words(question, &kui_font_title, skin->text, SCREEN_W / 2, 146, 400);
 }
 
 void edit_build(void)
@@ -634,15 +631,15 @@ void edit_build(void)
         return;
     }
     if (e.state == BUSY) {
-        words(e.pending ? "One moment..." : e.op == OP_DELETE ? "Deleting..." : "Saving...", &kui_font_name, MUTED,
+        words(e.pending ? "One moment..." : e.op == OP_DELETE ? "Deleting..." : "Saving...", &kui_font_name, skin->muted,
               251, 205, 340);
         return;
     }
     if (e.state == RESULT) {   // OK is the way on
         // no arrow here, so the title is in the middle
-        words(e.op == OP_DELETE ? "Delete remote" : "Restore from SD", &kui_font_name, TEXT, SCREEN_W / 2, ARROW_Y, 270);
-        words(e.result, &kui_font_name, TEXT, 251, e.note ? 120 : 160, 420);
-        if (e.note) words(e.note, &kui_font_button, YELLOW, 251, 184, 320);
+        words(e.op == OP_DELETE ? "Delete remote" : "Restore from SD", &kui_font_name, skin->text, SCREEN_W / 2, ARROW_Y, 270);
+        words(e.result, &kui_font_name, skin->text, 251, e.note ? 120 : 160, 420);
+        if (e.note) words(e.note, &kui_font_button, skin->notice, 251, 184, 320);
         put_word(screen_button(E_OK, LOOK_BLUE, 101, 246, 300, 110), "OK", &kui_font_name);
         return;
     }
@@ -656,11 +653,11 @@ void edit_build(void)
         red_rim(row(NULL, E_REMOVE, ICON_TRASH, "Delete", 284, 96, e.row == 2));
     } else if (e.state == CONFIRM) confirm_screen();
     else if (e.state == FAILED) {
-        words(e.op == OP_DELETE ? "Could not delete" : "Could not save", &kui_font_title, TEXT, 251, 150, 420);
+        words(e.op == OP_DELETE ? "Could not delete" : "Could not save", &kui_font_title, skin->text, 251, 150, 420);
         put_word(screen_button(E_RETRY, LOOK_BLUE, 101, 236, 300, 120), "Try again", &kui_font_name);
     } else {   // FULL
         title("Add button");
-        words("No room for more buttons", &kui_font_name, TEXT, 251, 160, 420);
+        words("No room for more buttons", &kui_font_name, skin->text, 251, 160, 420);
         put_word(screen_button(E_OK, LOOK_BLUE, 101, 230, 300, 110), "OK", &kui_font_name);
     }
 }

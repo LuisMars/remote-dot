@@ -10,16 +10,14 @@
 #define SCREEN_H 410
 #define CORNER   114   // radius of the glass corners
 
-// The on-screen buttons that match the blue and red physical buttons.
-#define COLOR_BLUE 0x0272A1
-#define COLOR_RED  0xC9303D
 // The top bar, and the middle of the arrow in it that goes Home.
 #define BAR_H   60
 #define ARROW_X 112
 #define ARROW_Y (BAR_H / 2)
+#define PALETTE_X 396   // the middle of the button on Home that opens the skins
 
-typedef enum { JOB_LOAD, JOB_LISTEN, JOB_SEND, JOB_SAVE, JOB_SYNC, JOB_RESTORE, JOB_DELETE } JobKind;
-typedef struct { JobKind kind; Library *library; Remote *remote; const Signal *signal; int sends; } Job;
+typedef enum { JOB_LOAD, JOB_LISTEN, JOB_SEND, JOB_SAVE, JOB_SYNC, JOB_RESTORE, JOB_DELETE, JOB_SETTING } JobKind;
+typedef struct { JobKind kind; Library *library; Remote *remote; const Signal *signal; int sends, skin; } Job;
 typedef struct { JobKind kind; bool ok, cancelled; StoreResult store; uint32_t n, at_ms; uint16_t us[SIGNAL_MAX]; } Answer;
 
 void submit(Job job);      // one outstanding job; pointers stay valid until its answer
@@ -34,3 +32,4 @@ void ui_start(void);
 void ui_tick(void);
 void ui_key(Key key, bool pressed);
 void ui_answer(const Answer *answer);
+void ui_skin(int index);    // in use at once, and stored when the worker is free

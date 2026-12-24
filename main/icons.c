@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "icons.h"
+#include "skin.h"
 #include "icon_masks.h"
 #include <ctype.h>
 #include <string.h>
@@ -121,7 +122,7 @@ lv_obj_t *icon_on(lv_obj_t *parent, const lv_image_dsc_t *source)
     while (from && lv_obj_get_local_style_prop(from, LV_STYLE_TEXT_COLOR, &v, 0) != LV_STYLE_RES_FOUND)
         from = lv_obj_get_parent(from);
     if (!from) {
-        lv_obj_set_style_image_recolor(o, lv_color_hex(0xF2ECE2), 0);
+        lv_obj_set_style_image_recolor(o, lv_color_hex(skin->text), 0);
         return o;
     }
     static const lv_state_t states[] = {LV_STATE_DEFAULT, LV_STATE_CHECKED, LV_STATE_PRESSED};

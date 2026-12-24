@@ -27,7 +27,7 @@
 #define TITLE_X     (ARROW_X + 52)   // right after the arrow's target
 
 typedef enum { DO_SEND, DO_MORE, DO_HOME, DO_OPEN, DO_ADD, DO_LEARN, DO_RESTORE, DO_EDIT, DO_NEW_BUTTON,
-               DO_PAGE } Action;
+               DO_PAGE, DO_SKINS, DO_SKIN } Action;
 
 // What a button on screen does. arg: a button of the remote, a remote of the library, or for teach.c and edit.c.
 typedef struct { lv_obj_t *obj; Action action; int arg; bool repeats; const char *id; } Item;
@@ -36,6 +36,7 @@ static struct {
     Library library;
     StoreResult store;
     bool loaded, home, dirty, want_sync, restore_failed;
+    bool skins, skin_unsaved;   // on the skin page; the choice is still to be stored
     int index, page, selected, cell, busy;   // the D-pad's tile on Home (-1: none) and button in a grid; busy: a job or -1
     Item items[ITEMS];
     int count;
@@ -82,6 +83,22 @@ static void sync(void)
 
 static uint32_t deadline(uint32_t ms) { uint32_t t = lv_tick_get() + ms; return t ? t : 1; }
 static bool passed(uint32_t at) { return at && (int32_t)(lv_tick_get() - at) >= 0; }
+
+// Stores the chosen skin once the worker is free. A choice that cannot be stored still applies.
+static void keep_skin(void)
+{
+    if (!ui.skin_unsaved || ui.busy >= 0) return;
+    ui.skin_unsaved = false;
+    start((Job){.kind = JOB_SETTING, .skin = (int)(skin - SKINS)});
+}
+
+void ui_skin(int index)
+{
+    skin_use(index);
+    ui.skin_unsaved = true;
+    ui.dirty = true;
+    keep_skin();
+}
 
 static void send_now(void)
 {
@@ -134,10 +151,14 @@ static void listen_to(lv_obj_t *o, int item)
 
 static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int x, int y, int w, int h)
 {
-    static const struct { uint32_t bg, fg, pressed; } LOOKS[] = {
-        [LOOK_KEY] = {KEY, TEXT, TEXT},         [LOOK_SOLID] = {SOLID, TEXT, TEXT},
-        [LOOK_CLEAR] = {0, TEXT, TEXT},         [LOOK_BLUE] = {COLOR_BLUE, 0xFFFFFF, 0x8ED8FF},
-        [LOOK_RED] = {COLOR_RED, 0xFFFFFF, 0xFFA3AA}, [LOOK_ACTION] = {YELLOW, INK, TEXT},
+    const struct { uint32_t bg, fg, pressed, pressed_fg; } LOOKS[] = {
+        [LOOK_KEY] = {skin->key, skin->key_text, skin->pushed, skin->pushed_text},
+        [LOOK_SOLID] = {skin->solid, skin->solid_text, skin->pushed, skin->pushed_text},
+        [LOOK_CLEAR] = {skin->bg, skin->text, skin->pushed, skin->pushed_text},
+        [LOOK_PLATE] = {skin->solid, skin->solid_text, skin->pushed, skin->pushed_text},
+        [LOOK_BLUE] = {skin->blue, skin->mark_text, skin->blue_pushed, skin->mark_pushed_text},
+        [LOOK_RED] = {skin->red, skin->mark_text, skin->red_pushed, skin->mark_pushed_text},
+        [LOOK_ACTION] = {skin->action, skin->action_text, skin->pushed, skin->pushed_text},
     };
     assert(ui.count < ITEMS);
     lv_obj_t *o = lv_button_create(parent);
@@ -147,16 +168,16 @@ static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int
     lv_obj_set_scrollable(o, false);
     lv_obj_set_state_trickle(o, true);   // so that icons turn dark with their button
     fill(o, LOOKS[look].bg, PLACED_RADIUS);
-    if (look == LOOK_CLEAR) lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
-    if (look == LOOK_KEY) {
+    if (look == LOOK_CLEAR || look == LOOK_PLATE) lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    if (look == LOOK_KEY || (skin->outlined && (look == LOOK_SOLID || look == LOOK_ACTION))) {
         lv_obj_set_style_border_width(o, 2, 0);
-        lv_obj_set_style_border_color(o, lv_color_hex(RIM), 0);
-        lv_obj_set_style_border_color(o, lv_color_hex(TEXT), LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(o, lv_color_hex(skin->rim), 0);
+        lv_obj_set_style_border_color(o, lv_color_hex(skin->text), LV_STATE_PRESSED);
     }
     lv_obj_set_style_bg_color(o, lv_color_hex(LOOKS[look].pressed), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_text_color(o, lv_color_hex(LOOKS[look].fg), 0);
-    lv_obj_set_style_text_color(o, lv_color_hex(INK), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(o, lv_color_hex(LOOKS[look].pressed_fg), LV_STATE_PRESSED);
     listen_to(o, ui.count);
     ui.items[ui.count++] = (Item){.obj = o, .action = action, .arg = arg};
     return o;
@@ -208,14 +229,14 @@ static void learned_page(const Remote *r)
         const char *quantity = rocker(id, &up);
         bool half = quantity != NULL;
         Look look = blue && is(blue, id) ? LOOK_BLUE : red && is(red, id) ? LOOK_RED
-                  : on_pad ? LOOK_CLEAR : half ? LOOK_SOLID : LOOK_KEY;
+                  : on_pad ? LOOK_PLATE : half ? LOOK_SOLID : LOOK_KEY;
         int b = find_button(r, id);
         lv_obj_t *o = button(lv_screen_active(), DO_SEND, b, look, p[i].x, p[i].y, p[i].w, p[i].h);
         ui.items[ui.count - 1].repeats = slot->repeats;
         ui.items[ui.count - 1].id = slot->id;
-        if (on_pad && look != LOOK_CLEAR) {   // set into the plate with a dark ring
+        if (on_pad && look != LOOK_PLATE) {   // set into the plate with a ring of the glass
             lv_obj_set_style_border_width(o, 4, 0);
-            lv_obj_set_style_border_color(o, lv_color_black(), 0);
+            lv_obj_set_style_border_color(o, lv_color_hex(skin->bg), 0);
         }
         if (half) {
             lv_obj_set_style_radius(o, 44, 0);
@@ -233,7 +254,7 @@ static void learned_page(const Remote *r)
 // A TV taught nothing that goes on the screen.
 static void keys_only_page(const Remote *r)
 {
-    words("Use the D-pad", &kui_font_title, TEXT, SCREEN_W / 2, 180, 340);
+    words("Use the D-pad", &kui_font_title, skin->text, SCREEN_W / 2, 180, 340);
     if (page_count(r) > 1)
         more_face(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 156, 268, 190, 116));
 }
@@ -243,7 +264,7 @@ static void keys_only_page(const Remote *r)
 // nothing to say.
 static int legend(const Remote *r, bool stacked)
 {
-    static const struct { Key key; uint32_t colour; } KEYS[] = {{K_BACK, COLOR_RED}, {K_ACTION, COLOR_BLUE}};
+    const struct { Key key; uint32_t colour; } KEYS[] = {{K_BACK, skin->red}, {K_ACTION, skin->blue}};
     Placed p[PLACED_MAX];
     int n = layout_place(r, ui.page, p), x = LEGEND_END + LEGEND_GAP;
     int height = lv_font_get_line_height(&kui_font_button);
@@ -267,7 +288,7 @@ static int legend(const Remote *r, bool stacked)
         int left = stacked ? x : (x -= LEGEND_GAP + wide[i] + 6 + 14);
         int top = stacked && i == 0 ? height : 0;   // red below
         lv_obj_t *label = text(ui.legend, word[i], &kui_font_button, wide[i]);
-        lv_obj_set_style_text_color(label, lv_color_hex(TEXT), 0);
+        lv_obj_set_style_text_color(label, lv_color_hex(skin->text), 0);
         lv_obj_set_pos(label, left + 14 + 6, top);
         fill(box(ui.legend, left, top + height / 2 - 7, 14, 14), KEYS[i].colour, LV_RADIUS_CIRCLE);
     }
@@ -280,7 +301,7 @@ static lv_obj_t *bar_button(Action action, int x, int w, int glow_x, int glow_y,
     lv_obj_t *o = button(lv_screen_active(), action, 0, LOOK_CLEAR, x, 0, w, BAR_H);
     lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_PRESSED);
     lv_obj_t *glow = box(o, glow_x, glow_y, glow_w, BAR_H - 2 * glow_y);
-    fill(glow, TEXT, LV_RADIUS_CIRCLE);
+    fill(glow, skin->pushed, LV_RADIUS_CIRCLE);
     lv_obj_set_style_bg_opa(glow, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(glow, LV_OPA_COVER, LV_STATE_PRESSED);
     return o;
@@ -317,7 +338,7 @@ static void title(const char *name, int right)
     lv_line_set_points(mark, chevron, 3);
     lv_obj_set_style_line_width(mark, 3, 0);
     lv_obj_set_style_line_rounded(mark, true, 0);
-    lv_obj_set_style_line_color(mark, lv_color_hex(MUTED), 0);
+    lv_obj_set_style_line_color(mark, lv_color_hex(skin->muted), 0);
     lv_obj_set_pos(mark, under ? x - from + width / 2 - MARK_W / 2 : x - from + name_width + MARK_GAP,
                    under ? 46 : ARROW_Y - 4);
 }
@@ -343,18 +364,16 @@ static void grid_page(const Remote *r)
         const char *id = r->buttons[i].id;
         if (strncmp(id, "x:", 2)) continue;
         lv_obj_t *o = button(column, DO_SEND, i, LOOK_KEY, shown % 2 * (width + 8), shown / 2 * 104, width, 96);
-        lv_obj_set_style_bg_color(o, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
-        lv_obj_set_style_border_color(o, lv_color_hex(TEXT), LV_STATE_CHECKED);
+        choosable(o);
         named_face(o, id, id + 2, width);
         shown++;
     }
     // and the tile that adds one
     lv_obj_t *add = button(column, DO_NEW_BUTTON, 0, LOOK_CLEAR, shown % 2 * (width + 8), shown / 2 * 104, width, 96);
     lv_obj_set_style_border_width(add, 2, 0);
-    lv_obj_set_style_border_color(add, lv_color_hex(RIM), 0);
-    lv_obj_set_style_bg_color(add, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
-    lv_obj_set_style_bg_opa(add, LV_OPA_COVER, LV_STATE_CHECKED);
-    lv_obj_set_style_border_color(add, lv_color_hex(TEXT), LV_STATE_CHECKED);
+    lv_obj_set_style_border_color(add, lv_color_hex(skin->rim), 0);
+    lv_obj_set_style_border_color(add, lv_color_hex(skin->text), LV_STATE_PRESSED);
+    choosable(add);
     icon_word(add, icon(ICON_ADD), "Add button", &kui_font_button);
     shown++;
     if (ui.cell >= shown) ui.cell = shown - 1;
@@ -391,11 +410,11 @@ static void remote_screen(void)
     title(r->name, start <= LEGEND_END ? start - 8 : TITLE_END);
 
     if (!r->count) {
-        words("No buttons yet", &kui_font_title, TEXT, 251, 108, 340);
+        words("No buttons yet", &kui_font_title, skin->text, 251, 108, 340);
         bool own = r->kind == OTHER;   // no layout to learn: its buttons are named
         put_word(button(lv_screen_active(), own ? DO_NEW_BUTTON : DO_LEARN, 0, LOOK_ACTION, 101, 148, 300, 136),
                  own ? "Add button" : "Learn buttons", &kui_font_name);
-        words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, MUTED, 251, 336, 380);
+        words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, skin->muted, 251, 336, 380);
     } else if (is_grid()) grid_page(r);
     else if (!layout_pages(r)) keys_only_page(r);
     else learned_page(r);
@@ -416,14 +435,62 @@ static void tile(lv_obj_t *column, int i, int width, int height)
 // What went wrong with the storage, and what to do about it; NULL when nothing did.
 static const char *notice(char *out, size_t cap)
 {
-    if (ui.restore_failed) return "Restore failed. Check SD card";
-    if (!ui.store.ok) return "Read failed. Restart the app";
-    if (ui.store.damaged == 1) return "1 unreadable. Add it again";
+    if (ui.restore_failed) return "Restore failed.\nCheck SD card";
+    if (!ui.store.ok) return "Read failed.\nRestart the app";
+    if (ui.store.damaged == 1) return "1 unreadable.\nAdd it again";
     if (ui.store.damaged > 1) {
-        snprintf(out, cap, "%d unreadable. Add again", ui.store.damaged);
+        snprintf(out, cap, "%d unreadable.\nAdd again", ui.store.damaged);
         return out;
     }
-    return ui.store.backup_failed ? "Backup failed. Check SD card" : NULL;
+    return ui.store.backup_failed ? "Backup failed.\nCheck SD card" : NULL;
+}
+
+// The way to the skins, at the right end of the bar. The D-pad's ring is on its glow: the bar is by the curve.
+static void palette_button(void)
+{
+    lv_obj_t *o = bar_button(DO_SKINS, PALETTE_X - 44, 88, 18, 12, 52);
+    lv_obj_t *glow = lv_obj_get_child(o, 0);
+    lv_obj_set_style_border_color(glow, lv_color_hex(skin->notice), 0);
+    lv_obj_set_style_border_width(glow, 3, LV_STATE_CHECKED);
+    put_icon(o, icon(ICON_PALETTE));
+}
+
+// A tile in the colours of its own skin; the one in use has the ring and a tick.
+static void skin_tile(int i, int x, int y)
+{
+    const Skin *s = &SKINS[i];
+    lv_obj_t *o = button(lv_screen_active(), DO_SKIN, i, LOOK_CLEAR, x, y, 130, 156);
+    lv_obj_add_state(o, LV_STATE_USER_3);   // wears colours of its own
+    fill(o, s->bg, PLACED_RADIUS);
+    lv_obj_set_style_bg_color(o, lv_color_hex(s->pushed), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(o, lv_color_hex(s->text), 0);
+    lv_obj_set_style_text_color(o, lv_color_hex(s->pushed_text), LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(o, 2, 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(skin->rim), 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(skin->text), LV_STATE_PRESSED);
+    focusable(o);
+    lv_obj_align(text(o, s->name, &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -42);
+    const uint32_t swatch[] = {s->key, s->solid, s->blue, s->red};
+    for (int j = 0; j < 4; j++) {
+        lv_obj_t *key = box(o, 0, 0, 22, 46);
+        fill(key, swatch[j], 11);
+        if (j == 0 || (j == 1 && s->outlined)) {
+            lv_obj_set_style_border_width(key, 2, 0);
+            lv_obj_set_style_border_color(key, lv_color_hex(s->rim), 0);
+        }
+        lv_obj_align(key, LV_ALIGN_CENTER, j * 27 - 40, 8);
+    }
+    if (s != skin) return;
+    lv_obj_set_state(o, LV_STATE_CHECKED, true);
+    lv_obj_align(icon_on(o, icon(ICON_CHECK)), LV_ALIGN_CENTER, 0, 54);
+}
+
+static void skins_screen(void)
+{
+    arrow(DO_HOME, 0);
+    words("Skins", &kui_font_name, skin->text, 251, ARROW_Y, 170);
+    for (int i = 0; i < SKIN_COUNT; i++)   // three, then two
+        skin_tile(i, i < 3 ? 48 + i * 138 : 117 + (i - 3) * 138, i < 3 ? 68 : 232);
 }
 
 static void home_screen(void)
@@ -431,8 +498,9 @@ static void home_screen(void)
     int n = ui.library.count;
     char buffer[64];
     const char *wrong = notice(buffer, sizeof buffer);
-    if (wrong) words(wrong, &kui_font_button, YELLOW, 251, ARROW_Y, 360);
-    else words(n ? "Remotes" : "No remotes yet", &kui_font_name, TEXT, 251, ARROW_Y, 270);
+    // in two short lines, or a little to the left, to stay clear of the palette
+    if (wrong) words(wrong, &kui_font_button, skin->notice, 251, ARROW_Y, 180);
+    else words(n ? "Remotes" : "No remotes yet", &kui_font_name, skin->text, n ? 251 : 241, ARROW_Y, n ? 180 : 200);
 
     if (!n) {
         bool restore = ui.store.can_restore;
@@ -442,8 +510,9 @@ static void home_screen(void)
         if (restore)
             put_word(button(lv_screen_active(), DO_RESTORE, 0, LOOK_KEY, 101, 224, 300, 92),
                      "Restore from SD", &kui_font_button);
-        words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, MUTED, 251,
+        words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, skin->muted, 251,
               restore ? 350 : 312, restore ? 340 : 380);
+        palette_button();
         return;
     }
     int across = 314;
@@ -456,6 +525,7 @@ static void home_screen(void)
     focusable(add);
     lv_obj_align(icon_on(add, icon(ICON_PLUS)), LV_ALIGN_CENTER, 0, -40);
     lv_obj_align(text(add, "Add\nremote", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
+    palette_button();
     if (ui.selected >= ui.count) ui.selected = ui.count - 1;
     if (ui.selected >= 0) {
         lv_obj_set_state(ui.items[ui.selected].obj, LV_STATE_CHECKED, true);
@@ -468,9 +538,9 @@ static void show_message(void)
 {
     if (ui.message || !ui.message_until || ui.home) return;
     ui.message = box(lv_screen_active(), 164, 12, 260, 36);
-    fill(ui.message, YELLOW, LV_RADIUS_CIRCLE);
+    fill(ui.message, skin->action, LV_RADIUS_CIRCLE);
     lv_obj_t *o = text(ui.message, "Not sent. Try again", &kui_font_button, 260);
-    lv_obj_set_style_text_color(o, lv_color_hex(INK), 0);
+    lv_obj_set_style_text_color(o, lv_color_hex(skin->action_text), 0);
     lv_obj_center(o);
     lv_obj_set_hidden(ui.title, true);
     if (ui.legend) lv_obj_set_hidden(ui.legend, true);
@@ -483,16 +553,19 @@ static void build(void)
     if (ui.touch.down) {
         for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) lv_indev_wait_release(i);
         ui.touch.down = false;
+        if (ui.send.key == K_NONE) ui.send.held = false;   // its release will not be heard
     }
     lv_obj_t *screen = lv_screen_active();
     lv_obj_clean(screen);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(skin->bg), 0);
     ui.count = 0;
     ui.title = ui.legend = ui.message = ui.lit = NULL;
     ui.waiting.on = false;   // its button is gone, so the press is too
-    if (ui.busy == JOB_RESTORE) words("Restoring from SD...", &kui_font_name, MUTED, 251, 205, 340);
-    else if (!ui.loaded) words("Opening remotes...", &kui_font_name, MUTED, 251, 205, 340);
+    if (ui.busy == JOB_RESTORE) words("Restoring from SD...", &kui_font_name, skin->muted, 251, 205, 340);
+    else if (!ui.loaded) words("Opening remotes...", &kui_font_name, skin->muted, 251, 205, 340);
     else if (edit_on()) edit_build();
     else if (teach_on()) teach_build();
+    else if (ui.skins) skins_screen();
     else if (ui.home) home_screen();
     else remote_screen();
     show_message();
@@ -523,6 +596,7 @@ Library *screen_library(void) { return &ui.library; }
 static void open_home(void)
 {
     ui.home = true;
+    ui.skins = false;
     ui.dirty = true;
     if (ui.index >= ui.library.count) ui.index = 0;   // the last remote was deleted
     ui.message_until = 0;
@@ -559,7 +633,7 @@ void screen_named(int remote, const char *id)
 // A send, now or as soon as the sync, or the end of a listen that teaching left behind, is over.
 static void press_send(const Item *item, Key key, bool held, uint32_t at)
 {
-    bool waits = ui.busy == JOB_SYNC || ui.busy == JOB_LISTEN;
+    bool waits = ui.busy == JOB_SYNC || ui.busy == JOB_LISTEN || ui.busy == JOB_SETTING;
     if ((ui.busy >= 0 && !waits) || (waits && ui.waiting.on)) return;
     // a key takes over from a finger, which then does nothing until it lifts
     if (key != K_NONE && ui.touch.down) {
@@ -595,6 +669,12 @@ static void act(const Item *item, Key key, bool held, uint32_t at)
         ui.dirty = true;
         break;
     case DO_HOME: open_home(); break;
+    case DO_SKINS:
+        ui.home = false;
+        ui.skins = ui.dirty = true;
+        ui.message_until = 0;
+        break;
+    case DO_SKIN: ui_skin(item->arg); break;
     case DO_ADD:
         ui.home = false;
         ui.message_until = ui.idle_at = 0;   // or a failed send's would turn off the light of a listen
@@ -680,7 +760,7 @@ static void touched(lv_event_t *e)
         return;
     }
     int dx = p.x - ui.touch.x, dy = p.y - ui.touch.y;
-    if (!ui.home && !teach_on() && !edit_on() && ui.loaded && abs(dx) >= SWIPE_PX && abs(dx) > abs(dy)) {
+    if (!ui.home && !ui.skins && !teach_on() && !edit_on() && ui.loaded && abs(dx) >= SWIPE_PX && abs(dx) > abs(dy)) {
         ui.touch.swiped = true;
         leave();
     } else if (ui.touch.obj && !ui.touch.left && !inside(ui.touch.obj, p)) leave();
@@ -722,16 +802,37 @@ static void home_key(Key key)
         act(&ui.items[ui.selected], key, false, lv_tick_get());
         return;
     }
-    int next = ui.selected, add = ui.count > n ? n : -1;
-    if (!n) next = key == K_UP ? 0 : key == K_DOWN ? ui.count - 1 : next;
+    // after the tiles: Add, then Restore on an empty Home, and last the palette in the bar
+    int next = ui.selected, add = n, palette = ui.count - 1;
+    if (next == palette) next = key == K_DOWN || key == K_LEFT ? add : next;
+    else if (!n) next = key == K_UP ? (next ? next - 1 : palette) : key == K_DOWN && next + 1 < palette ? next + 1 : next;
+    else if (key == K_UP && (next < 2 || next == add)) next = palette;
     else if (next == add) next = key == K_LEFT ? (n > 1 ? 1 : 0) : next;
     else if (key == K_UP) next = next >= 2 ? next - 2 : next;
     else if (key == K_DOWN) next = next + 2 < n ? next + 2 : n - 1;
     else if (key == K_LEFT) next = next % 2 ? next - 1 : next;
     else if (next % 2 == 0 && next + 1 < n) next++;
-    else if (add >= 0) next = add;
+    else next = add;
     select_item(ui.selected, next);
     ui.selected = next;
+}
+
+// Moving to a tile is choosing it.
+static void skin_key(Key key)
+{
+    int i = (int)(skin - SKINS), next = i;
+    if (key == K_BACK) {
+        feel(FEEL_PRESS);
+        open_home();
+        return;
+    }
+    if (key == K_LEFT && i > 0) next = i - 1;
+    else if (key == K_RIGHT && i < SKIN_COUNT - 1) next = i + 1;
+    else if (key == K_UP && i >= 3) next = i - 3;
+    else if (key == K_DOWN && i < 3) next = i ? 4 : 3;
+    if (next == i) return;
+    feel(FEEL_PRESS);
+    ui_skin(next);
 }
 
 static void remote_key(Key key)
@@ -788,6 +889,7 @@ void ui_key(Key key, bool pressed)
     if (!ui.loaded || blocked()) return;
     if (edit_on()) edit_key(key);
     else if (teach_on()) teach_key(key);
+    else if (ui.skins) skin_key(key);
     else if (ui.home) home_key(key);
     else remote_key(key);
 }
@@ -843,14 +945,16 @@ void ui_answer(const Answer *answer)
             build();
         }
     }
-    if (ui.waiting.on && (answer->kind == JOB_SYNC || answer->kind == JOB_LISTEN)) {
+    if (ui.waiting.on &&
+        (answer->kind == JOB_SYNC || answer->kind == JOB_LISTEN || answer->kind == JOB_SETTING)) {
         ui.waiting.on = false;
         if (!ui.waiting.held) unlight();
         if (!ui.dirty && !ui.home && (ui.waiting.held || lv_tick_elaps(ui.waiting.at) <
-                                                      (answer->kind == JOB_SYNC ? WAIT_MS : CANCEL_MS)))
+                                                      (answer->kind == JOB_LISTEN ? CANCEL_MS : WAIT_MS)))
             send_press(&ui.waiting.item, ui.waiting.key, ui.waiting.held, ui.waiting.since);
     }
     if (ui.home) sync();
+    keep_skin();
 }
 
 void ui_tick(void)
@@ -880,6 +984,7 @@ void ui_tick(void)
     if (ui.dirty) build();
     if (edit_on()) edit_tick();
     if (teach_on()) teach_tick();
+    keep_skin();
     if (passed(ui.idle_at)) {
         ui.idle_at = 0;
         feel(FEEL_IDLE);
@@ -897,7 +1002,7 @@ void ui_start(void)
     edit_reset();
     teach_reset();
     lv_obj_t *screen = lv_screen_active();
-    lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(skin->bg), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(screen, false);
     lv_obj_set_clickable(screen, true);

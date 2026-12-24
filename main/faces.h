@@ -4,6 +4,7 @@
 
 #include "app.h"
 #include "icons.h"
+#include "skin.h"
 #include "kui_glyphs.h"
 #include "lvgl.h"
 #include <string.h>
@@ -13,18 +14,12 @@ LV_FONT_DECLARE(kui_font_title)
 LV_FONT_DECLARE(kui_font_name)
 LV_FONT_DECLARE(kui_font_button)
 
-#define INK    0x141414
-#define TEXT   0xF2ECE2
-#define MUTED  0xC2BAB3
-#define KEY    0x1E1D1C   // an occasional key: dark, with a rim
-#define RIM    0x6A665F
-#define SOLID  0x5C5A56   // rockers and the pad: the keys used most
-#define YELLOW 0xFFAC00
-
 static inline bool is(const char *a, const char *b) { return !strcmp(a, b); }
 
 lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h);
 void fill(lv_obj_t *o, uint32_t colour, int radius);
+// The D-pad's choice in a list: blue, with a light edge and what is on it light too. Before its face is put on.
+void choosable(lv_obj_t *o);
 lv_obj_t *text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width);
 // A name the user chose: at most `lines` lines, then an ellipsis. Returns its height.
 int name_text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width, int lines, lv_obj_t **out);

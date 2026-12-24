@@ -2,6 +2,7 @@
 // The screen, buttons, clock and feedback in one Active Object; the slow jobs in app_main's task.
 #include "app.h"
 #include "chime.h"
+#include "skin.h"
 #include "esp_heap_caps.h"
 #include "kode.h"
 #include "kode_log.h"
@@ -234,6 +235,13 @@ static void work(const Job *job, Answer *a)
     case JOB_SYNC: a->store = store_sync(job->library); break;
     case JOB_RESTORE: a->store = store_restore(job->library); break;
     case JOB_DELETE: a->store = store_delete(job->remote); break;
+    case JOB_SETTING: {
+        char value[8];
+        snprintf(value, sizeof value, "%d", job->skin);
+        a->ok = kode_setting_set("skin", value);
+        if (!a->ok) KLOG_E(TAG, "skin: %s", kode_error());
+        return;
+    }
     }
     a->ok = a->store.ok;
 }
@@ -277,7 +285,7 @@ static QState running(App *me, const QEvt *e)
 {
     switch (e->sig) {
     case Q_ENTRY_SIG:
-        lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
+        lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(skin->bg), 0);
         turn(me);
         QTimeEvt_armX(&me->tick, KQP_TICKS_PER_MS(20), 0);
         break;
@@ -334,6 +342,8 @@ void app_main(void)
     jobs = xQueueCreate(1, sizeof(Job));
     answers = xQueueCreate(1, sizeof(Answer));
     configASSERT(jobs && answers);
+    // before anything is drawn, so that it does not flash in another skin; nothing kept is the first
+    skin_use(atoi(kode_setting_get("skin")));
     QActive_ctor(&app.super, Q_STATE_CAST(&initial));
     kscreen_ctor(&app.screen, &app.super, (enum_t)RENDER);
     QTimeEvt_ctorX(&app.tick, &app.super, (enum_t)TICK, 0U);

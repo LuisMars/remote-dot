@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The app on a native LVGL display, with sample remotes and fake IR. No hardware, no files.
 #include "app.h"
+#include "skin.h"
 #include "lvgl.h"
 #include <assert.h>
 #include <stdio.h>
@@ -97,6 +98,9 @@ void feel(Feel what)
     printf("feel %s\n", names[what]);
     fflush(stdout);
 }
+
+// The S key: the next skin, at any moment.
+void next_skin(void) { ui_skin((int)(skin - SKINS + 1) % SKIN_COUNT); }
 
 // Keys 1 to 3 stand for three different signals. The third does not check itself.
 void listen_key(int number)

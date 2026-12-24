@@ -3,6 +3,8 @@
 #include "app.h"
 #include "faces.h"
 #include "icons.h"
+#include "skin.h"
+#include "teach.h"
 #include "typing.h"
 #include "dot_keyboard.h"
 #include "lvgl.h"
@@ -12,6 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static uint32_t pixels[SCREEN_H][SCREEN_W];
 static lv_indev_t *pointer;
@@ -196,6 +200,8 @@ static bool shape_on_glass(const lv_area_t *a, int r)
     return a->x1 >= 0 && a->y1 >= 0 && a->x2 < SCREEN_W && a->y2 < SCREEN_H;
 }
 
+static void usable(const char *screen);
+
 #define CHECK(ok, ...) do { if (!(ok)) { printf("%s: ", screen); printf(__VA_ARGS__); puts(""); bad++; } } while (0)
 
 static int check_label(const char *screen, int i)
@@ -282,14 +288,53 @@ static int check_bar(const char *screen, int i)
     return bad;
 }
 
-static void usable(const char *screen)
+// Every colour on screen is one of the skin's. A tile of the skin page wears its own skin.
+#define SKIN_TILE LV_STATE_USER_3
+
+static bool skin_has(const Skin *s, uint32_t c)
+{
+    const uint32_t all[] = {s->bg, s->text, s->muted, s->key, s->key_text, s->key_muted, s->rim, s->solid,
+                            s->solid_text, s->solid_muted, s->action, s->action_text, s->pushed, s->pushed_text,
+                            s->blue, s->red, s->mark_text, s->blue_pushed, s->red_pushed, s->mark_pushed_text,
+                            s->notice, s->key_notice, s->green, s->yellow};
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; i++)
+        if (all[i] == c) return true;
+    return false;
+}
+
+static int check_colour(const char *screen, lv_obj_t *o, const char *what, lv_color_t colour)
+{
+    int bad = 0;
+    uint32_t c = lv_color_to_u32(colour) & 0xFFFFFF;
+    bool tile = false, found = false;
+    for (lv_obj_t *p = o; p; p = lv_obj_get_parent(p)) tile |= lv_obj_has_state(p, SKIN_TILE);
+    for (int i = 0; i < SKIN_COUNT; i++)
+        if (&SKINS[i] == skin || tile) found |= skin_has(&SKINS[i], c);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    CHECK(found, "%s %06X at %d,%d is not a colour of %s", what, (unsigned)c, (int)a.x1, (int)a.y1, skin->name);
+    return bad;
+}
+
+static void check(const char *screen)
 {
     int bad = 0;
     lv_obj_update_layout(lv_screen_active());
     object_count = 0;
     collect(lv_screen_active(), (lv_area_t){0, 0, SCREEN_W - 1, SCREEN_H - 1}, false);
+    CHECK(lv_color_eq(lv_obj_get_style_bg_color(lv_screen_active(), 0), lv_color_hex(skin->bg)), "the glass is not %s's",
+          skin->name);
     for (int i = 1; i < object_count; i++) {
         lv_obj_t *o = objects[i].obj, *parent = lv_obj_get_parent(o);
+        if (opaque(o)) bad += check_colour(screen, o, "fill", lv_obj_get_style_bg_color(o, 0));
+        if (lv_obj_get_style_border_width(o, 0) > 0)
+            bad += check_colour(screen, o, "rim", lv_obj_get_style_border_color(o, 0));
+        if (lv_obj_check_type(o, &lv_label_class))
+            bad += check_colour(screen, o, "text", lv_obj_get_style_text_color(o, 0));
+        if (lv_obj_check_type(o, &lv_image_class))
+            bad += check_colour(screen, o, "icon", lv_obj_get_style_image_recolor(o, 0));
+        if (lv_obj_check_type(o, &lv_line_class))
+            bad += check_colour(screen, o, "line", lv_obj_get_style_line_color(o, 0));
         lv_area_t a;
         lv_obj_get_coords(o, &a);
         if (lv_obj_check_type(o, &lv_label_class)) bad += check_label(screen, i);
@@ -349,16 +394,48 @@ static void usable_pressed(const char *screen)
     for (int i = 1; i < object_count; i++)
         if (lv_obj_is_clickable(objects[i].obj)) buttons[n++] = objects[i].obj;
     for (int i = 0; i < n; i++) lv_obj_set_state(buttons[i], LV_STATE_PRESSED, true);
-    usable(screen);
+    check(screen);
     for (int i = 0; i < n; i++) lv_obj_set_state(buttons[i], LV_STATE_PRESSED, false);
+}
+
+// The same screen drawn again in each of the other skins, normal and pressed. In a child process, so that
+// the test carries on from a screen nobody rebuilt. keep: a screenshot of each, as name-Skin.
+static void in_every_skin(const char *screen, bool keep)
+{
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        const Skin *mine = skin;
+        for (int i = 0; i < SKIN_COUNT; i++) {
+            if (&SKINS[i] == mine) continue;
+            skin_use(i);
+            screen_changed();
+            run(20);
+            char name[96];
+            snprintf(name, sizeof name, "%s-%s", screen, skin->name);
+            check(name);
+            if (keep) capture(name);
+            usable_pressed(name);
+        }
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
+static void usable(const char *screen)
+{
+    check(screen);
+    in_every_skin(screen, false);
 }
 
 // A screen that must pass the rules and is worth looking at.
 static void shot(const char *name)
 {
     run(20);
-    usable(name);
+    check(name);
     capture(name);
+    in_every_skin(name, true);
     usable_pressed(name);
 }
 
@@ -403,6 +480,7 @@ static Remote *make(Kind kind, const char *name, const char *ids)
 // Restarts the app on a library.
 static void boot(StoreResult store, int count, Remote **remotes)
 {
+    skin_use(0);
     touch(0, 0, false);
     out = false;
     ui_start();
@@ -520,8 +598,8 @@ static void test_slots(void)
                 assert(last.signal == &remote_button(r, id)->signal[0]);
                 const char *blue = layout_key(r, K_ACTION), *red = layout_key(r, K_BACK);
                 Spot s = spot(r, page, id);
-                assert(is_colour(s.obj, COLOR_BLUE) == (blue && !strcmp(blue, id)));
-                assert(is_colour(s.obj, COLOR_RED) == (red && !strcmp(red, id)));
+                assert(is_colour(s.obj, skin->blue) == (blue && !strcmp(blue, id)));
+                assert(is_colour(s.obj, skin->red) == (red && !strcmp(red, id)));
                 answer(true);
                 seen++;
             }
@@ -900,7 +978,7 @@ static void test_grid(void)
     key(K_ACTION);
     assert(jobs == 2 && last.signal == &tv->buttons[3 + 7].signal[0]);   // the eighth: right, then three down
     answer(true);
-    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Guide")), COLOR_BLUE));
+    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Guide")), skin->blue));
     key(K_RIGHT);   // on to the last one, with the list at its end
     shot("grid_end");
     // red goes back to the main page, More does too
@@ -943,7 +1021,7 @@ static void test_home(void)
     assert(!jobs);
 
     boot(FINE, 0, NULL);
-    assert(says("Add remote") && !says("Restore") && clickables(lv_screen_active()) == 1);
+    assert(says("Add remote") && !says("Restore") && clickables(lv_screen_active()) == 2);   // and the palette
     shot("home_empty");
     tap_text("Add remote");
     assert(!jobs && feels[FEEL_PRESS] == 1 && says("Soundbar"));
@@ -1318,7 +1396,7 @@ static const char *lit(Kind kind)
 {
     for (int i = 0; i < LAYOUTS[kind].count; i++) {
         Spot s;
-        if (teach_spot(kind, LAYOUTS[kind].slots[i].id, &s) && is_colour(s.obj, YELLOW))
+        if (teach_spot(kind, LAYOUTS[kind].slots[i].id, &s) && is_colour(s.obj, skin->action))
             return LAYOUTS[kind].slots[i].id;
     }
     return NULL;
@@ -1844,16 +1922,16 @@ static void test_match_shown(void)
 {
     second_button();
     press(7, false);
-    assert(ink_rows("power", INK) < 16);   // one row of pulses and the flat line
+    assert(ink_rows("power", skin->action_text) < 16);   // one row of pulses and the flat line
     press(7, false);
-    assert(last.kind == JOB_SAVE && ink_rows("power", INK) >= 20);
+    assert(last.kind == JOB_SAVE && ink_rows("power", skin->action_text) >= 20);
     saved(true);
     LIT(TV, "input");
     assert(last.kind == JOB_LISTEN && out);   // the next one does not wait
-    assert(ink_rows("power", TEXT) >= 20);
+    assert(ink_rows("power", skin->solid_text) >= 20);
     shot("teach_matched");
     run(500);
-    assert(!ink_rows("power", TEXT) && ink_rows("power", MUTED) >= 8);
+    assert(!ink_rows("power", skin->solid_text) && ink_rows("power", skin->solid_muted) >= 8);
 
     // the first button's test waits for it too
     add("TV", 0, NULL);
@@ -1862,7 +1940,7 @@ static void test_match_shown(void)
     press(7, false);
     press(7, false);
     saved(true);
-    assert(!says("Aim the top edge") && says("Learned") && !out && ink_rows("power", INK) >= 20);
+    assert(!says("Aim the top edge") && says("Learned") && !out && ink_rows("power", skin->action_text) >= 20);
     run(500);
     assert(says("Aim the top edge"));
 }
@@ -2127,7 +2205,7 @@ static void tap_key(const char *label)
     tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
 }
 
-static bool focused(const char *label) { return is_colour(kb_key(label), COLOR_BLUE); }
+static bool focused(const char *label) { return is_colour(kb_key(label), skin->blue); }
 
 // What has been typed, or what the empty field says.
 static bool field(const char *text) { return !strcmp(typing_text(), text) || find_exact(lv_screen_active(), text) != NULL; }
@@ -2153,7 +2231,7 @@ static const Signal *named_signal(Remote *r, const char *name)
 static bool selected(const char *name)
 {
     lv_obj_t *label = find_exact(lv_screen_active(), name);
-    return label && is_colour(lv_obj_get_parent(label), COLOR_BLUE);
+    return label && is_colour(lv_obj_get_parent(label), skin->blue);
 }
 
 // A TV with Netflix on the named page, that page open.
@@ -2865,7 +2943,7 @@ static void test_named_buttons(void)
     jobs = 0;
     tap_text("Delete");
     assert(says("Delete filmS?") && says("Cancel"));
-    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Cancel")), COLOR_BLUE));
+    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Cancel")), skin->blue));
     shot("delete_button");
     key(K_ACTION);
     assert(says("Teach again") && !jobs && r->count == 3);
@@ -2943,7 +3021,7 @@ static void test_delete_remote(void)
     open_edit("Living room");
     tap_row("Delete remote");
     assert(says("Delete Living room and its SD backup?") && !jobs);
-    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Cancel")), COLOR_BLUE));
+    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Cancel")), skin->blue));
     shot("delete_remote");
     tap_text("Cancel");
     assert(says("Delete remote") && library->count == 2 && !jobs);
@@ -3064,8 +3142,8 @@ static void test_playback_icons(void)
     lv_obj_t *keys[4];
     for (int i = 0; i < 4; i++) {
         keys[i] = box(lv_screen_active(), 37 + i * 108, 150, 100, 100);
-        fill(keys[i], KEY, 28);
-        lv_obj_set_style_text_color(keys[i], lv_color_hex(TEXT), 0);
+        fill(keys[i], skin->key, 28);
+        lv_obj_set_style_text_color(keys[i], lv_color_hex(skin->key_text), 0);
         face(keys[i], &slots[i]);
     }
     for (int i = 0; i < 4; i++) assert(lv_obj_check_type(lv_obj_get_child(keys[i], 0), &lv_image_class));
@@ -3108,6 +3186,115 @@ static void test_icons(void)
         bool alone;
         assert(!icon_for(id, none[i], &alone));
     }
+}
+
+// ---- Skins ----
+
+static void test_skins(void)
+{
+    skin_use(9);
+    assert(skin == &SKINS[0] && !strcmp(skin->name, "Kode"));
+    skin_use(-1);
+    assert(skin == &SKINS[0]);
+    for (int i = 0; i < SKIN_COUNT; i++) {
+        const Skin *s = &SKINS[i];
+        // key, solid, blue, red and background: told apart by lightness, or by a rim
+        const uint32_t c[] = {s->bg, s->key, s->solid, s->blue, s->red};
+        const bool rimmed[] = {false, true, s->outlined, false, false};
+        for (int a = 0; a < 5; a++)
+            for (int b = a + 1; b < 5; b++) {
+                bool rim = (rimmed[a] || rimmed[b]) && contrast(lv_color_hex(s->rim), lv_color_hex(s->bg)) >= 3;
+                bool hues = a == 3 && b == 4;   // blue and red
+                if (hues) assert((s->blue & 255) > (s->blue >> 16) && (s->red >> 16) > (s->red & 255));
+                bool apart = contrast(lv_color_hex(c[a]), lv_color_hex(c[b])) >= 1.2;
+                if (!rim && !hues && !apart) printf("%s: %d and %d look the same\n", s->name, a, b);
+                assert(rim || hues || apart);
+            }
+    }
+}
+
+static void test_skin_page(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    tap(PALETTE_X, ARROW_Y);
+    assert(says("Skins") && !jobs);
+    for (int i = 0; i < SKIN_COUNT; i++) assert(says(SKINS[i].name));
+    shot("skins");
+    tap_text("Retro");
+    assert(skin == &SKINS[2] && last.kind == JOB_SETTING && last.skin == 2 && jobs == 1);
+    shot("skins_chosen");
+    // another, chosen before the first is stored
+    tap_text("Night");
+    assert(skin == &SKINS[4] && jobs == 1);
+    answer(true);
+    assert(last.kind == JOB_SETTING && last.skin == 4 && jobs == 2);
+    // not stored: it applies all the same, and nothing is said
+    answer(false);
+    assert(skin == &SKINS[4] && jobs == 2 && says("Skins") && !says("fail") && !feels[FEEL_FAILED]);
+    key(K_LEFT);
+    assert(skin == &SKINS[3] && last.kind == JOB_SETTING && last.skin == 3);
+    answer(true);
+    key(K_BACK);
+    assert(says("Remotes") && !says("Skins"));
+    // the D-pad reaches the button too
+    answer(true);
+    key(K_UP);
+    key(K_UP);
+    key(K_ACTION);
+    assert(says("Skins"));
+    tap(ARROW_X, ARROW_Y);
+    assert(says("Remotes"));
+}
+
+static void test_skin_switching(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    // during a send: the job is left alone, and the choice is stored after it
+    tap_slot(r, 0, "power");
+    assert(last.kind == JOB_SEND && out && jobs == 1);
+    ui_skin(2);
+    run(20);
+    assert(skin == &SKINS[2] && out && jobs == 1);
+    check("switched while sending");
+    answer(true);
+    assert(last.kind == JOB_SETTING && last.skin == 2 && jobs == 2);
+    answer(true);
+    // during a hold by finger, whose button goes: it repeats no more
+    Spot s = spot(r, 0, "vol_up");
+    touch(s.x, s.y, true);
+    run(300);
+    assert(last.kind == JOB_SEND && out && jobs == 3);
+    ui_skin(3);
+    run(20);
+    assert(jobs == 3);
+    answer(true);
+    assert(last.kind == JOB_SETTING && jobs == 4);
+    answer(true);
+    run(500);
+    assert(jobs == 4);
+    touch(s.x, s.y, false);
+    assert(jobs == 4);
+    // a press while the choice is being stored goes out after it
+    ui_skin(1);
+    run(20);
+    tap_slot(r, 0, "power");
+    assert(last.kind == JOB_SETTING && jobs == 5);
+    answer(true);
+    assert(last.kind == JOB_SEND && jobs == 6);
+    answer(true);
+    // during a sync
+    go_home();
+    assert(last.kind == JOB_SYNC && out && jobs == 7);
+    ui_skin(4);
+    run(20);
+    assert(skin == &SKINS[4] && jobs == 7);
+    answer(true);
+    assert(last.kind == JOB_SETTING && last.skin == 4 && jobs == 8);
+    answer(true);
+    assert(jobs == 8);
 }
 
 // ---- Playback ----
@@ -3262,6 +3449,9 @@ int main(int argc, char **argv)
     lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
 
     test_icons();
+    test_skins();
+    test_skin_page();
+    test_skin_switching();
     test_playback_icons();
     test_home();
     test_slots();

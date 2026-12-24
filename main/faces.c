@@ -49,6 +49,14 @@ lv_obj_t *words(const char *s, const lv_font_t *font, uint32_t colour, int x, in
     return o;
 }
 
+void choosable(lv_obj_t *o)
+{
+    lv_obj_set_style_bg_color(o, lv_color_hex(skin->blue), LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_CHECKED);
+    lv_obj_set_style_border_color(o, lv_color_hex(skin->text), LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(o, lv_color_hex(skin->mark_text), LV_STATE_CHECKED);
+}
+
 void put_icon(lv_obj_t *o, const lv_image_dsc_t *source)
 {
     lv_obj_center(icon_on(o, source));
@@ -85,8 +93,8 @@ void named_face(lv_obj_t *o, const char *id, const char *name, int width)
     lv_obj_t *picture = icon_on(o, source);
     offset(picture, 0, -(height + ICON_GAP) / 2);
     offset(label, 0, ((int)source->header.h + ICON_GAP) / 2);
-    static const uint32_t COLOURS[] = {[DOT_RED] = COLOR_RED, [DOT_GREEN] = 0x3DB45A, [DOT_YELLOW] = 0xE8C21E,
-                                       [DOT_BLUE] = COLOR_BLUE};
+    const uint32_t COLOURS[] = {[DOT_RED] = skin->red, [DOT_GREEN] = skin->green, [DOT_YELLOW] = skin->yellow,
+                                [DOT_BLUE] = skin->blue};
     Dot dot = icon_dot(name);
     if (dot != DOT_NONE) fill(box(picture, 9, 9, 22, 22), COLOURS[dot], LV_RADIUS_CIRCLE);
 }
@@ -117,7 +125,16 @@ void square_end(lv_event_t *e)
     lv_draw_rect_dsc_init(&rect);
     rect.bg_color = lv_obj_get_style_bg_color(o, LV_PART_MAIN);
     rect.radius = 12;
-    lv_draw_rect(lv_event_get_layer(e), &rect, &a);
+    rect.border_color = lv_obj_get_style_border_color(o, LV_PART_MAIN);
+    rect.border_width = lv_obj_get_style_border_width(o, LV_PART_MAIN);
+    // the whole button with small corners, seen only where the halves meet
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t whole, clip = layer->_clip_area;
+    lv_obj_get_coords(o, &whole);
+    if (a.y1 > layer->_clip_area.y1) layer->_clip_area.y1 = a.y1;
+    if (a.y2 < layer->_clip_area.y2) layer->_clip_area.y2 = a.y2;
+    if (layer->_clip_area.y1 <= layer->_clip_area.y2) lv_draw_rect(layer, &rect, &whole);
+    layer->_clip_area = clip;
 }
 
 #define ICON_WORD_H 68    // the height an icon needs to keep its word under it
@@ -186,12 +203,12 @@ bool pad(const Placed *p, int n)
             if (at[i] && at[i]->y + at[i]->h > bottom) bottom = at[i]->y + at[i]->h;
         if (row && row->y < top) top = row->y;
         if (row && row->y + row->h > bottom) bottom = row->y + row->h;
-        fill(box(screen, column->x, top, column->w, bottom - top), SOLID, 30);
+        fill(box(screen, column->x, top, column->w, bottom - top), skin->solid, 30);
     }
     if (row && (at[3] || at[4])) {
         int left = at[3] ? at[3]->x : column ? column->x : row->x;
         int right = at[4] ? at[4]->x + at[4]->w : column ? column->x + column->w : row->x + row->w;
-        fill(box(screen, left, row->y, right - left, row->h), SOLID, 30);
+        fill(box(screen, left, row->y, right - left, row->h), skin->solid, 30);
     }
     return true;
 }
@@ -199,7 +216,7 @@ bool pad(const Placed *p, int n)
 void focusable(lv_obj_t *o)
 {
     lv_obj_set_style_radius(o, 32, 0);
-    lv_obj_set_style_border_color(o, lv_color_hex(YELLOW), LV_STATE_CHECKED);
+    lv_obj_set_style_border_color(o, lv_color_hex(skin->notice), LV_STATE_CHECKED);
     lv_obj_set_style_border_width(o, 5, LV_STATE_CHECKED);
     lv_obj_set_style_pad_all(o, 3, 0);   // gives way to the border, so nothing inside moves
     lv_obj_set_style_pad_all(o, 0, LV_STATE_CHECKED);

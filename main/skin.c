@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "skin.h"
+
+const Skin SKINS[SKIN_COUNT] = {
+    {.name = "Kode",
+     .bg = 0x000000, .text = 0xF2ECE2, .muted = 0xC2BAB3,
+     .key = 0x1E1D1C, .key_text = 0xF2ECE2, .key_muted = 0xC2BAB3, .rim = 0x6A665F,
+     .solid = 0x5C5A56, .solid_text = 0xF2ECE2, .solid_muted = 0xC2BAB3,
+     .action = 0xFFAC00, .action_text = 0x141414, .pushed = 0xF2ECE2, .pushed_text = 0x141414,
+     .blue = 0x0272A1, .red = 0xC9303D, .mark_text = 0xFFFFFF,
+     .blue_pushed = 0x8ED8FF, .red_pushed = 0xFFA3AA, .mark_pushed_text = 0x141414,
+     .notice = 0xFFAC00, .key_notice = 0xFFAC00, .green = 0x3DB45A, .yellow = 0xE8C21E},
+    {.name = "Paper",
+     .bg = 0xEFE7DA, .text = 0x1F1C19, .muted = 0x5F574E,
+     .key = 0xFBF7F0, .key_text = 0x1F1C19, .key_muted = 0x5F574E, .rim = 0x8B8377,
+     .solid = 0xD8CDBC, .solid_text = 0x1F1C19, .solid_muted = 0x5F574E,
+     .action = 0xFFAC00, .action_text = 0x1F1C19, .pushed = 0x1F1C19, .pushed_text = 0xF9F5EE,
+     .blue = 0x0272A1, .red = 0xC9303D, .mark_text = 0xFFFFFF,
+     .blue_pushed = 0x01496A, .red_pushed = 0x7F1D27, .mark_pushed_text = 0xFFFFFF,
+     .notice = 0x8A5200, .key_notice = 0x8A5200, .green = 0x1E7D3C, .yellow = 0x8F6B00,
+     .outlined = true},
+    {.name = "Retro",
+     .bg = 0x2A1D16, .text = 0xF1DFC2, .muted = 0xC2A98A,
+     .key = 0xE9D8B8, .key_text = 0x2A1D16, .key_muted = 0x5F4A3A, .rim = 0xB79E78,
+     .solid = 0xE07A2F, .solid_text = 0x2A1D16, .solid_muted = 0x4A2C18,
+     .action = 0xFFAC00, .action_text = 0x2A1D16, .pushed = 0x9C6334, .pushed_text = 0xFFF7EA,
+     .blue = 0x21767F, .red = 0xC5362F, .mark_text = 0xFFF7EA,
+     .blue_pushed = 0xBFE6E8, .red_pushed = 0xFFC9C0, .mark_pushed_text = 0x2A1D16,
+     .notice = 0xFFAC00, .key_notice = 0x8A3D00, .green = 0x2F7D45, .yellow = 0x8F6500},
+    {.name = "Neon",
+     .bg = 0x07060F, .text = 0xE9E6FF, .muted = 0xA79FD6,
+     .key = 0x120F24, .key_text = 0xE9E6FF, .key_muted = 0xA79FD6, .rim = 0x8B5CF6,
+     .solid = 0x2B1F5C, .solid_text = 0xE9E6FF, .solid_muted = 0xA79FD6,
+     .action = 0x2EE6C5, .action_text = 0x07060F, .pushed = 0xE9E6FF, .pushed_text = 0x07060F,
+     .blue = 0x0B6FD6, .red = 0xC81E6B, .mark_text = 0xFFFFFF,
+     .blue_pushed = 0x9FD2FF, .red_pushed = 0xFF9CC6, .mark_pushed_text = 0x07060F,
+     .notice = 0x2EE6C5, .key_notice = 0x2EE6C5, .green = 0x35E07A, .yellow = 0xFFD23F,
+     .outlined = true},
+    {.name = "Night",
+     .bg = 0x000000, .text = 0xC98A4B, .muted = 0xA16E3D,
+     .key = 0x0D0805, .key_text = 0xC98A4B, .key_muted = 0xA16E3D, .rim = 0x84522A,
+     .solid = 0x2A1A0D, .solid_text = 0xC98A4B, .solid_muted = 0xA16E3D,
+     .action = 0xC98A4B, .action_text = 0x000000, .pushed = 0xF0B97E, .pushed_text = 0x000000,
+     .blue = 0x2C6079, .red = 0xA33333, .mark_text = 0xF2D6B3,
+     .blue_pushed = 0x8CC4DC, .red_pushed = 0xE89890, .mark_pushed_text = 0x000000,
+     .notice = 0xE09A3A, .key_notice = 0xE09A3A, .green = 0x3F8F55, .yellow = 0xB58B1E,
+     .outlined = true},
+};
+
+const Skin *skin = SKINS;
+
+void skin_use(int index) { skin = &SKINS[index >= 0 && index < SKIN_COUNT ? index : 0]; }
