@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-#include "signal.h"
+#include "ir_signal.h"
 
 #define feed(X, t) learner_feed(&l, (X).us, (X).n, (t))
 

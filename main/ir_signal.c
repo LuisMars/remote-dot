@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "signal.h"
+#include "ir_signal.h"
 
 #include <stdlib.h>
 #include <string.h>
