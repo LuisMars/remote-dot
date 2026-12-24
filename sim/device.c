@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The app on a native LVGL display, with sample remotes and fake IR. No hardware, no files.
 #include "app.h"
+#include "rest.h"
 #include "skin.h"
 #include "lvgl.h"
 #include <assert.h>
@@ -19,6 +20,12 @@ static Job job;
 static Answer answer;
 static int latency;      // ms until the pending job answers; 0 when nothing is due
 static bool listening;
+static unsigned char dimmed[SCREEN_H][SCREEN_W][3];
+// Saving the screen, on a clock of its own that D makes run ten times as fast.
+static Rest rest;
+static uint32_t rest_ms, rest_speed = 1;
+static bool finger;
+static Glass shown;
 
 // An NEC frame for code. A valid one carries the command's inverse, so it proves itself in one press.
 static uint32_t frame(uint16_t *us, uint8_t code, bool valid)
@@ -109,7 +116,13 @@ void feel(Feel what)
 void next_skin(void) { ui_skin((int)(skin - SKINS + 1) % SKIN_COUNT); }
 
 // The T and Y keys: the TV's tag, and one nobody knows.
-void tag_key(int known) { ui_tag(known ? KNOWN_TAG : "04:11:22:33"); }
+void tag_key(int known)
+{
+    const char *tag = known ? KNOWN_TAG : "04:11:22:33";
+    if (rest.glass == GLASS_OFF && !ui_knows_tag(tag)) return;
+    ui_tag(tag);
+    rest_use(&rest, USE_TAG, rest_ms);
+}
 
 // Keys 1 to 3 stand for three different signals. The third does not check itself.
 void listen_key(int number)
@@ -159,8 +172,27 @@ void device_start(void)
     ui_start();
 }
 
+void short_times(void)
+{
+    rest_speed = rest_speed == 1 ? 10 : 1;
+    printf("screen saving %s\n", rest_speed == 1 ? "at its own times" : "ten times as fast");
+    fflush(stdout);
+}
+
+void pick_up(void) { rest_use(&rest, USE_MOVE, rest_ms); }
+
+// A physical button: it always reaches the app.
+void key(int which, int pressed)
+{
+    ui_key((Key)which, pressed);
+    if (pressed) rest_use(&rest, USE_KEY, rest_ms);
+}
+
 void touch(int x, int y, int pressed)
 {
+    bool passes = pressed ? rest_use(&rest, USE_TOUCH, rest_ms) : !finger || rest_lift(&rest, rest_ms);
+    finger = pressed;
+    if (!passes) return;   // it only woke the screen
     sample.point = (lv_point_t){x, y};
     sample.state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     lv_indev_read(pointer);
@@ -175,7 +207,15 @@ const void *tick(int ms)
     }
     ui_tick();
     lv_timer_handler();
+    rest_ms += (uint32_t)ms * rest_speed;
+    Glass glass = rest_step(&rest, ui_working() || finger, ui_teaching(), rest_ms);
+    if (glass != shown) changed = true;
+    shown = glass;
     if (!changed) return NULL;
     changed = false;
-    return rgb;
+    if (glass == GLASS_FULL) return rgb;
+    for (int y = 0; y < SCREEN_H; y++)
+        for (int x = 0; x < SCREEN_W; x++)
+            for (int c = 0; c < 3; c++) dimmed[y][x][c] = glass == GLASS_DIM ? rgb[y][x][c] / DIM_SHARE : 0;
+    return dimmed;
 }

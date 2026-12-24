@@ -12,6 +12,7 @@ Turn a Kode Dot into the remote for your TV, soundbar, fan and lights. Hold it s
 - **Takes extra buttons.** Name any other button with the on-screen keyboard and teach it.
 - **Opens with a tag.** Link an NFC tag to a remote, then touch it with the upper back of the Dot.
 - **Mutes face down.** If you turn it on for a remote, laying the Dot on its face sends Mute, and turning it back sends Mute again.
+- **Saves its screen.** It dims after 15 seconds unused and turns off after a minute. A button still sends at once, and a touch or picking the Dot up wakes it.
 - **Keeps your remotes.** Up to 16, saved on the Dot and copied to a microSD card when one is inserted.
 
 ## Limits
@@ -51,7 +52,7 @@ After one `idf.py reconfigure`, which fetches the libraries:
 ./simulator.sh          # a window to try the app in
 ```
 
-In the window, keys 1 to 3 play three different signals, T touches the TV's tag and Y a new one.
+In the window, keys 1 to 3 play three different signals, T touches the TV's tag, Y a new one, D speeds up screen saving and M picks the Dot up.
 
 ## Licence
 

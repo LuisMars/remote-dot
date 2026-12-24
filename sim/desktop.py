@@ -7,9 +7,9 @@ import time
 
 device = CDLL(str(Path(__file__).resolve().parents[1] / "build-sim/device.so"))
 device.tick.restype = c_void_p
-device.touch.restype = device.ui_key.restype = device.device_start.restype = None
+device.touch.restype = device.device_start.restype = None
 device.device_size.restype = device.listen_key.restype = device.next_skin.restype = None
-device.tag_key.restype = None
+device.tag_key.restype = device.key.restype = device.short_times.restype = device.pick_up.restype = None
 width, height = c_int(), c_int()
 device.device_size(byref(width), byref(height))
 W, H = width.value, height.value
@@ -31,13 +31,18 @@ if "--smoke" in sys.argv:
     device.touch(W // 2, H // 2, 1)
     device.touch(W // 2, H // 2, 0)
     for name in keys:
-        device.ui_key(keys[name], True)
-        device.ui_key(keys[name], False)
+        device.key(keys[name], True)
+        device.key(keys[name], False)
     for number in (1, 2, 3):
         device.listen_key(number)
     device.next_skin()
     device.tag_key(True)
     device.tag_key(False)
+    image(40)
+    device.short_times()
+    for _ in range(200):
+        image(40)
+    device.pick_up()
     image(40)
     print("Desktop renderer, touch and keyboard simulation passed")
     sys.exit()
@@ -66,14 +71,14 @@ def press(name):
         root.after_cancel(releases.pop(name))
     elif name not in held:
         held.add(name)
-        device.ui_key(keys[name], True)
+        device.key(keys[name], True)
 
 
 def release(name):
     def done():
         releases.pop(name, None)
         held.discard(name)
-        device.ui_key(keys[name], False)
+        device.key(keys[name], False)
 
     releases[name] = root.after(30, done)
 
@@ -90,6 +95,10 @@ def key_down(event):
         device.next_skin()
     elif event.keysym in ("t", "T", "y", "Y"):
         device.tag_key(event.keysym in ("t", "T"))
+    elif event.keysym in ("d", "D"):
+        device.short_times()
+    elif event.keysym in ("m", "M"):
+        device.pick_up()
 
 
 root.bind("<KeyPress>", key_down)
@@ -113,7 +122,7 @@ button(100, 190, "↑", "Up")
 button(100, 280, "↓", "Down")
 button(55, 235, "←", "Left")
 button(145, 235, "→", "Right")
-tk.Label(root, text="Arrows, Space (blue) and Backspace (red). 1, 2, 3 are remote presses while listening. S changes skin, T and Y touch a known and a new tag.",
+tk.Label(root, text="Arrows, Space (blue) and Backspace (red). 1, 2, 3 are remote presses while listening. S changes skin, T and Y touch a known and a new tag.\nD speeds up screen saving, M picks the Dot up.",
          bg="black", fg="#adb9c2", font=("sans", 10)).grid(row=1, column=0, columnspan=2, pady=(0, 16))
 last = time.monotonic()
 
