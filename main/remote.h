@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A saved remote, its text file, and where each device type puts its buttons.
+// A saved remote, its text file, and where its learned buttons go on screen.
 #pragma once
 
 #include <stddef.h>
@@ -17,11 +17,16 @@ typedef struct { char id[LABEL_MAX + 2]; uint8_t count, next; Signal signal[2]; 
 // About 100 KB: keep it static or on the heap.
 typedef struct { char file[9]; Kind kind; char name[LABEL_MAX]; uint32_t order; uint8_t sends; int count; Button buttons[BUTTONS_MAX]; } Remote;
 
-typedef enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_ACTION, K_BACK, K_NONE } Key;
-typedef struct { const char *id, *label; int16_t x, y, w, h; Key key; bool repeats; } Slot;  // x, y: top left
+typedef enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_ACTION, K_BACK, K_NONE } Key;   // back is red, action is blue
+typedef struct { const char *id, *label; bool repeats; } Slot;
 typedef struct { const char *id, *name; const Slot *slots; int count; } Layout;
 extern const Layout LAYOUTS[KIND_COUNT];
-extern const Slot LAYOUT_MORE[KIND_COUNT];   // opens the extra named buttons; zero width for OTHER
+
+#define PLACED_MAX 16
+typedef struct { const Slot *slot; int16_t x, y, w, h; } Placed;     // x, y: top left; slot NULL: the More button
+int layout_pages(const Remote *r);                                   // pages of standard slots: 0, 1 or 2
+int layout_place(const Remote *r, int page, Placed out[PLACED_MAX]); // learned slots of that page, More last
+const char *layout_key(const Remote *r, Key key);                    // the button id a physical key sends, or NULL
 
 Button *remote_button(Remote *r, const char *id);                    // NULL when not learned
 // Adds or replaces. false when full, or when id is too long or count is not 1 or 2.

@@ -336,7 +336,7 @@ static void test_buttons(void)
     made = (Remote){.kind = OTHER, .name = "O", .sends = 1};
     assert(!remote_button(&made, "x:1"));
     for (int i = 0; i < BUTTONS_MAX; i++) {
-        char id[8];
+        char id[16];
         snprintf(id, sizeof id, "x:%d", i);
         assert(remote_set(&made, id, s, 2));
     }
@@ -370,19 +370,49 @@ static bool in_glass(int x, int y)
     return !dx || !dy || dx * dx + dy * dy <= 114 * 114;
 }
 
-static void check_slot(const Slot *s)
+// Big enough to touch, below the title, on the glass and apart from the others.
+static void check_page(const Placed *p, int n)
 {
-    assert(s->w >= 56 && s->h >= 48 && s->y >= 76);
-    assert(in_glass(s->x, s->y) && in_glass(s->x + s->w, s->y));
-    assert(in_glass(s->x, s->y + s->h) && in_glass(s->x + s->w, s->y + s->h));
+    for (int i = 0; i < n; i++) {
+        const Placed *a = &p[i];
+        assert(a->w >= 88 && a->h >= 88 && a->h <= 140 && a->y >= 92);
+        assert(in_glass(a->x, a->y) && in_glass(a->x + a->w, a->y));
+        assert(in_glass(a->x, a->y + a->h) && in_glass(a->x + a->w, a->y + a->h));
+        for (int j = 0; j < n; j++) {
+            const Placed *b = &p[j];
+            if (i == j) continue;
+            assert(a->x + a->w + 8 <= b->x || b->x + b->w + 8 <= a->x ||
+                   a->y + a->h + 8 <= b->y || b->y + b->h + 8 <= a->y);
+            // only a button with no other beside it is wider than 190
+            if (a->w > 190) assert(a->y + a->h <= b->y || b->y + b->h <= a->y);
+        }
+    }
 }
 
-static bool apart(const Slot *a, const Slot *b)
+// Makes r a remote with the slots in mask, and one named button if extra. Signals stay empty.
+static void learn(Remote *r, Kind kind, unsigned mask, bool extra)
 {
-    return a->x + a->w <= b->x || b->x + b->w <= a->x || a->y + a->h <= b->y || b->y + b->h <= a->y;
+    r->kind = kind;
+    r->count = 0;
+    for (int i = 0; i < LAYOUTS[kind].count; i++)
+        if (mask >> i & 1) strcpy(r->buttons[r->count++].id, LAYOUTS[kind].slots[i].id);
+    if (extra) strcpy(r->buttons[r->count++].id, "x:1");
 }
 
-static void test_layouts(void)
+// A mask from slot ids, each between spaces.
+static unsigned mask_of(Kind kind, const char *ids)
+{
+    char all[256], word[LABEL_MAX + 2];
+    snprintf(all, sizeof all, " %s ", ids);
+    unsigned mask = 0;
+    for (int i = 0; i < LAYOUTS[kind].count; i++) {
+        snprintf(word, sizeof word, " %s ", LAYOUTS[kind].slots[i].id);
+        if (strstr(all, word)) mask |= 1u << i;
+    }
+    return mask;
+}
+
+static void test_slots(void)
 {
     // ids, with * for the ones that repeat while held
     static const char *const slots[KIND_COUNT] = {
@@ -392,17 +422,9 @@ static void test_layouts(void)
         "on off brighter* dimmer* warmer* cooler* ",
         "",
     };
-    // slot ids for up, down, left, right, action
-    static const char *const keys[KIND_COUNT][5] = {
-        {"up", "down", "left", "right", "ok"},
-        {"vol_up", "vol_down", "bass_down", "bass_up", "power"},
-        {"speed_up", "speed_down", NULL, NULL, "power"},
-        {"brighter", "dimmer", "warmer", "cooler", "on"},
-    };
     static const char *const ids[KIND_COUNT] = {"tv", "soundbar", "fan", "lights", "other"};
     for (int k = 0; k < KIND_COUNT; k++) {
         const Layout *l = &LAYOUTS[k];
-        const Slot *more = &LAYOUT_MORE[k];
         assert(!strcmp(l->id, ids[k]) && l->name[0]);
         char seen[256] = "";
         size_t len = 0;
@@ -410,18 +432,170 @@ static void test_layouts(void)
             const Slot *s = &l->slots[i];
             len += (size_t)snprintf(seen + len, sizeof seen - len, "%s%s ", s->id, s->repeats ? "*" : "");
             assert(strlen(s->label) > 0 && strlen(s->label) < LABEL_MAX);
-            check_slot(s);
-            for (int j = 0; j < i; j++) assert(apart(s, &l->slots[j]));
-            if (more->w) assert(apart(s, more));
-            const char *want = NULL;
-            for (int key = 0; key < 5; key++)
-                if (keys[k][key] && !strcmp(keys[k][key], s->id)) want = s->id;
-            assert(want ? s->key <= K_ACTION && !strcmp(keys[k][s->key], s->id) : s->key == K_NONE);
         }
         assert(!strcmp(seen, slots[k]));
-        if (k == OTHER) assert(!l->slots && !l->count && !more->w);
-        else check_slot(more);
     }
+}
+
+// Every set of learned buttons of every kind, with and without a named one.
+static void test_layouts(void)
+{
+    Placed p[PLACED_MAX];
+    for (int k = 0; k < KIND_COUNT; k++) {
+        const Layout *l = &LAYOUTS[k];
+        for (unsigned mask = 0; mask < 1u << l->count; mask++) {
+            for (int extra = 0; extra < 2; extra++) {
+                learn(&made, (Kind)k, mask, extra);
+                int pages = layout_pages(&made);
+                assert(mask ? pages == 1 || pages == 2 : pages == 0);
+                unsigned seen = 0;
+                for (int page = 0; page < pages; page++) {
+                    int n = layout_place(&made, page, p);
+                    assert(n > 0 && n <= PLACED_MAX);
+                    bool more = extra || page + 1 < pages;
+                    assert(!p[n - 1].slot == more);
+                    for (int i = 0; i < n - more; i++) {
+                        assert(p[i].slot >= l->slots && p[i].slot < l->slots + l->count);
+                        unsigned bit = 1u << (p[i].slot - l->slots);
+                        assert((mask & bit) && !(seen & bit));
+                        seen |= bit;
+                    }
+                    // More is at the bottom, and nothing there is to its right
+                    if (more)
+                        for (int i = 0; i < n - 1; i++) {
+                            assert(p[i].y + p[i].h <= p[n - 1].y + p[n - 1].h);
+                            if (p[i].y + p[i].h > p[n - 1].y) assert(p[i].x < p[n - 1].x);
+                        }
+                    check_page(p, n);
+                }
+                assert(seen == mask);
+                assert(!layout_place(&made, pages, p) && !layout_place(&made, -1, p));
+            }
+        }
+    }
+}
+
+static const Placed *placed(const Placed *p, int n, const char *id)
+{
+    for (int i = 0; i < n; i++)
+        if (p[i].slot && !strcmp(p[i].slot->id, id)) return &p[i];
+    return NULL;
+}
+
+// The page of the sketch: every listed id on it, and nothing else but More.
+static int page_of(Kind kind, const char *learned, int page, const char *ids, Placed p[PLACED_MAX])
+{
+    learn(&made, kind, mask_of(kind, learned), false);
+    int n = layout_place(&made, page, p), slots = 0;
+    for (int i = 0; i < n; i++) slots += p[i].slot != NULL;
+    char all[256];
+    snprintf(all, sizeof all, "%s", ids);
+    for (char *id = strtok(all, " "); id; id = strtok(NULL, " "), slots--)
+        assert(placed(p, n, id));
+    assert(!slots);
+    return n;
+}
+
+#define LEFT_OF(a, b) assert(placed(p, n, a)->x + placed(p, n, a)->w < placed(p, n, b)->x)
+#define ABOVE(a, b) assert(placed(p, n, a)->y + placed(p, n, a)->h < placed(p, n, b)->y)
+#define TV_ALL "power input mute back up home left ok right menu down vol_up vol_down ch_up ch_down"
+
+static void test_arrangement(void)
+{
+    Placed p[PLACED_MAX], q[PLACED_MAX];
+    int n = page_of(TV, TV_ALL, 0, "power input mute vol_up vol_down ch_up ch_down back home", p);
+    assert(layout_pages(&made) == 2);
+    LEFT_OF("power", "input"); LEFT_OF("input", "mute");
+    LEFT_OF("vol_up", "ch_up"); ABOVE("vol_up", "vol_down"); ABOVE("ch_up", "ch_down");
+    LEFT_OF("back", "home"); ABOVE("power", "vol_up"); ABOVE("vol_down", "back");
+    assert(placed(p, n, "vol_up")->h > 88 || placed(p, n, "vol_up")->w > 124);
+
+    n = page_of(TV, TV_ALL, 1, "up left ok right down menu", p);
+    ABOVE("up", "ok"); ABOVE("ok", "down"); LEFT_OF("left", "ok"); LEFT_OF("ok", "right");
+    assert(placed(p, n, "up")->x == placed(p, n, "ok")->x && placed(p, n, "down")->x == placed(p, n, "ok")->x);
+    assert(placed(p, n, "left")->y == placed(p, n, "right")->y);
+
+    // one page when it all fits
+    page_of(TV, "power input mute back home menu vol_up vol_down ch_up ch_down", 0,
+            "power input mute back home menu vol_up vol_down ch_up ch_down", p);
+    assert(layout_pages(&made) == 1);
+    n = page_of(TV, "power input up down left right ok back home", 0,
+                "power input up down left right ok back home", p);
+    assert(layout_pages(&made) == 1);
+    LEFT_OF("back", "home"); ABOVE("power", "up");
+
+    // the cross is about square, and a More with no row to join sits at the bottom right
+    n = page_of(TV, TV_ALL, 1, "up left ok right down menu", p);
+    assert(abs(placed(p, n, "ok")->w - placed(p, n, "ok")->h) <= 2);
+    learn(&made, FAN, mask_of(FAN, "power speed_up speed_down speed_1 speed_2 speed_3 swing timer"), true);
+    for (int page = 0; page < 2; page++) {
+        n = layout_place(&made, page, p);
+        assert(!p[n - 1].slot && p[n - 1].y + p[n - 1].h == 484 && p[n - 1].x > 205);
+    }
+
+    // volume alone is a large rocker
+    n = page_of(TV, "vol_up vol_down", 0, "vol_up vol_down", p);
+    ABOVE("vol_up", "vol_down");
+    assert(p[0].w >= 280 && p[0].h == 140 && p[1].w == p[0].w && p[1].h == 140);
+
+    // the order in which buttons were learned does not move them
+    learn(&made, TV, mask_of(TV, TV_ALL), true);
+    for (int i = 0; i < made.count / 2; i++) {
+        Button t = made.buttons[i];
+        made.buttons[i] = made.buttons[made.count - 1 - i];
+        made.buttons[made.count - 1 - i] = t;
+    }
+    for (int page = 0; page < 2; page++) {
+        n = layout_place(&made, page, q);
+        learn(&got, TV, mask_of(TV, TV_ALL), true);
+        assert(layout_place(&got, page, p) == n);
+        for (int i = 0; i < n; i++)
+            assert(p[i].slot == q[i].slot && p[i].x == q[i].x && p[i].y == q[i].y && p[i].w == q[i].w && p[i].h == q[i].h);
+    }
+
+    n = page_of(SOUNDBAR, "vol_up vol_down bass_up bass_down", 0, "vol_up vol_down bass_up bass_down", p);
+    LEFT_OF("vol_up", "bass_up"); ABOVE("vol_up", "vol_down"); ABOVE("bass_up", "bass_down");
+    n = page_of(FAN, "speed_up speed_down speed_1 speed_2 speed_3", 0,
+                "speed_up speed_down speed_1 speed_2 speed_3", p);
+    ABOVE("speed_up", "speed_down"); LEFT_OF("speed_1", "speed_2"); LEFT_OF("speed_2", "speed_3");
+    n = page_of(LIGHTS, "on off brighter dimmer warmer cooler", 0, "on off brighter dimmer warmer cooler", p);
+    LEFT_OF("on", "off"); ABOVE("brighter", "dimmer"); LEFT_OF("warmer", "cooler");
+}
+
+static void keys(Kind kind, const char *learned, const char *up, const char *down, const char *left,
+                 const char *right, const char *action, const char *back)
+{
+    const char *want[] = {up, down, left, right, action, back, NULL};
+    learn(&made, kind, mask_of(kind, learned), true);
+    for (int key = K_UP; key <= K_NONE; key++) {
+        const char *got_id = layout_key(&made, (Key)key);
+        assert(want[key] ? got_id && !strcmp(got_id, want[key]) : !got_id);
+    }
+}
+
+static void test_keys(void)
+{
+    keys(TV, TV_ALL, "up", "down", "left", "right", "ok", "back");
+    keys(TV, "vol_up vol_down ch_up ch_down power mute", "vol_up", "vol_down", "ch_down", "ch_up", "power", "mute");
+    keys(TV, "up vol_up vol_down ch_up ch_down", "up", NULL, NULL, NULL, NULL, NULL);
+    keys(TV, "left vol_up vol_down ch_up ch_down", NULL, NULL, "left", NULL, NULL, NULL);
+    keys(TV, "", NULL, NULL, NULL, NULL, NULL, NULL);
+
+    keys(SOUNDBAR, "power input mute vol_up vol_down bass_up bass_down play",
+         "vol_up", "vol_down", "bass_down", "bass_up", "power", "mute");
+    keys(SOUNDBAR, "input play", NULL, NULL, NULL, NULL, "play", "input");
+    keys(SOUNDBAR, "", NULL, NULL, NULL, NULL, NULL, NULL);
+
+    keys(FAN, "power speed_up speed_down speed_1 speed_2 speed_3 swing timer",
+         "speed_up", "speed_down", "speed_1", "speed_3", "power", "swing");
+    keys(FAN, "speed_1 speed_3 timer", "speed_3", "speed_1", "speed_1", "speed_3", NULL, "timer");
+    keys(FAN, "speed_down speed_1 speed_3", NULL, "speed_down", "speed_1", "speed_3", NULL, NULL);
+    keys(FAN, "", NULL, NULL, NULL, NULL, NULL, NULL);
+
+    keys(LIGHTS, "on off brighter dimmer warmer cooler", "brighter", "dimmer", "warmer", "cooler", "on", "off");
+    keys(LIGHTS, "", NULL, NULL, NULL, NULL, NULL, NULL);
+
+    keys(OTHER, "", NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 static void put_file(const char *path, const char *text)
@@ -927,7 +1101,10 @@ int main(void)
     test_damaged();
     test_hostile();
     test_buttons();
+    test_slots();
     test_layouts();
+    test_arrangement();
+    test_keys();
     test_store_basics();
     test_store_recovery();
     test_store_damaged();
