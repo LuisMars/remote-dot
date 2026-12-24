@@ -8,6 +8,7 @@
 #define STEPS      16     // no kind has more slots
 #define SENDS_MORE 3
 #define QUIET_MS   300    // frames closer than this are one press, as learner_feed counts them
+#define RELEASE_MS 700    // of listening without the held signal, before it counts as a new press
 #define FRAME_MIN  11     // and shorter ones are nothing
 #define PART_US    6000   // the wave stops at a longer space
 #define PROMPT_X   164    // the bar, right of the arrow's target
@@ -37,6 +38,10 @@ static struct {
     Button before;
     bool test_due, failed;   // failed: the test send
     const Signal *sent;
+    Signal held[2], last;   // what a button still held would send, and the last signal heard (n 0: none new)
+    int held_n;
+    uint32_t since;         // when the held signal was last heard, or listening began again
+    const char *same;       // the other button that already sends what was just heard, or NULL
     Feel lamp;           // what the LED last showed
     int cue;             // a Feel to play once the screen has changed, or -1
     uint32_t quiet;      // until then, FEEL_WAITING would cut a cue short
@@ -80,19 +85,32 @@ static bool listen(void)
 {
     if (t.phase != WALK || t.lit < 0 || screen_busy() >= 0) return false;
     t.unwanted = false;
+    t.since = lv_tick_get();   // while nobody listened, nothing was let go
     screen_submit((Job){.kind = JOB_LISTEN});
     return true;
 }
 
-// Lights a step. What was already on its way for the old one is not wanted, and a button that is still
-// held stays one press.
+// A button can stay down long after it was heard: from here on its signal is not a new press.
+static void hold(const Signal *signals, int count)
+{
+    for (int i = 0; i < count; i++) t.held[i] = signals[i];
+    t.held_n = count;
+}
+
+static bool matches(const Signal *s, const Signal *any, int count)
+{
+    for (int i = 0; i < count; i++)
+        if (signal_match(s, &any[i])) return true;
+    return false;
+}
+
+// Lights a step. What was already on its way for the old one is not wanted.
 static void light_step(int step)
 {
-    bool seen = t.learner.seen;
-    uint32_t last = t.learner.last_ms;
+    if (t.last.n) hold(&t.last, 1);
+    t.last.n = 0;
+    t.same = NULL;
     learner_start(&t.learner, false);
-    t.learner.seen = seen;
-    t.learner.last_ms = last;
     cancel();
     t.phase = WALK;
     t.lit = step;
@@ -166,7 +184,8 @@ static void begin(Remote *r, bool fresh, int index)
     t.failed = t.unsaved = false;
     t.skipped = 0;
     t.unwanted = screen_busy() == JOB_LISTEN;   // one from before
-    t.learner = (Learner){0};
+    t.held_n = t.last.n = 0;
+    t.same = NULL;
     t.page = 0;
     t.prompt = t.wave = NULL;
     plan(r->kind);
@@ -258,8 +277,28 @@ static void send(void)
     screen_changed();
 }
 
+// The label of another button that sends one of these, or NULL.
+static const char *taken_by(const Signal *signals, int count)
+{
+    for (int i = 0; i < t.remote->count; i++) {
+        const Button *b = &t.remote->buttons[i];
+        if (is(b->id, id_of(t.lit))) continue;
+        for (int j = 0; j < b->count; j++) {
+            if (!matches(&b->signal[j], signals, count)) continue;
+            const Layout *layout = &LAYOUTS[t.remote->kind];
+            for (int k = 0; k < layout->count; k++)
+                if (is(layout->slots[k].id, b->id)) return layout->slots[k].label;
+            return b->id + 2;   // a named one
+        }
+    }
+    return NULL;
+}
+
 static void learned(void)
 {
+    hold(t.learner.heard, t.learner.count);
+    t.last.n = 0;
+    t.same = NULL;
     const Button *old = taught(t.lit);
     t.had = old != NULL;
     if (old) t.before = *old;
@@ -274,13 +313,22 @@ static void learned(void)
 
 static void refresh(void);
 
+// Goes on listening for the same button.
+static void go_on(void)
+{
+    listen();
+    refresh();
+}
+
 static void heard(const Answer *a)
 {
+    static Signal s;
     bool wanted = t.phase == WALK && t.lit >= 0 && !t.unwanted && !a->cancelled;
+    bool frame = a->ok && a->n < SIGNAL_MAX && signal_set(&s, a->us, a->n) && s.n >= FRAME_MIN;
     t.unwanted = false;
     if (!wanted) {
-        listen();
-        refresh();
+        if (frame && !matches(&s, t.held, t.held_n)) hold(&s, 1);   // heard too late to be used
+        go_on();
         return;
     }
     if (!a->ok) {
@@ -289,14 +337,43 @@ static void heard(const Answer *a)
         say(FEEL_FAILED);
         return;
     }
+    if (frame) {
+        if (matches(&s, t.held, t.held_n)) {
+            if (lv_tick_elaps(t.since) < RELEASE_MS) {
+                go_on();
+                return;
+            }
+            t.held_n = 0;
+        }
+        t.last = s;
+    }
+    // after "Same as", the same again is meant; anything else starts over
+    if (t.same && (frame || a->n >= SIGNAL_MAX)) {
+        if (frame && matches(&s, t.learner.heard, t.learner.count)) {
+            learned();
+            return;
+        }
+        t.same = NULL;
+        learner_start(&t.learner, false);
+    } else if (t.same) {
+        go_on();
+        return;
+    }
     bool pressed = !(t.learner.seen && a->at_ms - t.learner.last_ms < QUIET_MS) && a->n >= FRAME_MIN;
     LearnState state = learner_feed(&t.learner, a->us, a->n, a->at_ms);
     if (state == LEARN_SAVED) {
-        learned();
+        t.same = taken_by(t.learner.heard, t.learner.count);
+        if (!t.same) {
+            learned();
+            return;
+        }
+        hold(t.learner.heard, t.learner.count);
+        t.last.n = 0;
+        go_on();
+        say(FEEL_UNCLEAR);
         return;
     }
-    listen();
-    refresh();
+    go_on();
     if (pressed) say(state == LEARN_AGAIN || state == LEARN_THIRD ? FEEL_AGAIN : FEEL_UNCLEAR);
 }
 
@@ -537,6 +614,11 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
         *colour = MUTED;
         return "One moment...";
     }
+    if (t.same) {
+        *colour = YELLOW;
+        snprintf(out, cap, "Same as %s", t.same);
+        return out;
+    }
     switch (t.learner.state) {
     case LEARN_AGAIN: return "Press it again";
     case LEARN_THIRD: return "Press it once more";
@@ -548,12 +630,15 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
     }
 }
 
-// One line in the bar, smaller only if it cannot fit.
+// One line in the bar, smaller and then tighter only if it cannot fit.
 static void set_line(lv_obj_t *o, const char *s, uint32_t colour)
 {
     lv_point_t size;
     lv_text_get_size(&size, s, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     const lv_font_t *font = size.x <= PROMPT_W ? &kui_font_name : &kui_font_button;
+    lv_text_get_size(&size, s, &kui_font_button, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    // the longest, "Same as Channel down", keeps its words by closing them up
+    lv_obj_set_style_text_letter_space(o, size.x > PROMPT_W && font == &kui_font_button ? -1 : 0, 0);
     lv_obj_set_style_text_font(o, font, 0);
     lv_obj_set_style_text_color(o, lv_color_hex(colour), 0);
     lv_obj_set_pos(o, PROMPT_X, ARROW_Y - lv_font_get_line_height(font) / 2);

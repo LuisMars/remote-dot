@@ -1225,11 +1225,10 @@ static void reply(Answer a)
     run(10);
 }
 
-// An NEC frame for code, as a press of the real remote. A valid one proves itself.
-static void press(uint8_t code, bool valid)
+// An NEC frame for code, heard now. A valid one proves itself.
+static void frame_now(uint8_t code, bool valid)
 {
     assert(last.kind == JOB_LISTEN && out);
-    run(400);   // a new press, not the same one held
     Answer a = {.kind = JOB_LISTEN, .ok = true, .at_ms = lv_tick_get()};
     uint32_t bits = 0x0000FF00u ^ (uint32_t)code << 16 ^ (uint32_t)(uint8_t)(valid ? ~code : code ^ 0x0F) << 24;
     a.us[a.n++] = 9000;
@@ -1240,6 +1239,13 @@ static void press(uint8_t code, bool valid)
     }
     a.us[a.n++] = 560;
     reply(a);
+}
+
+// A press of the real remote, after a pause.
+static void press(uint8_t code, bool valid)
+{
+    run(800);
+    frame_now(code, valid);
 }
 
 static void cancelled(void)
@@ -1440,19 +1446,6 @@ static void test_skip_and_jump(void)
     press(0xF0, true);
     assert(remote_button(r, "left")->signal[0].us[35] != before && r->count == 2);
     saved(true);
-
-    // a button still held is not taken for the next one
-    LIT(TV, "ok");
-    run(100);
-    Answer held = {.kind = JOB_LISTEN, .ok = true, .at_ms = 0, .n = 67};
-    for (int i = 0; i < 67; i++) held.us[i] = 560;
-    add("TV", 0, NULL);
-    press(1, true);
-    saved(true);
-    tap_text("Not now");
-    held.at_ms = lv_tick_get();
-    reply(held);
-    assert(says("Press Power") && out && last.kind == JOB_LISTEN);
 }
 
 static void test_walk(void)
@@ -1661,6 +1654,140 @@ static void test_save_failed(void)
     assert(library->count == 1 && r->count == 1 && remote_button(r, "vol_up"));
 }
 
+// The button goes on being held: the TV remote repeats all of its signal every 210 ms.
+static void hold_on(uint8_t code, bool valid, int frames)
+{
+    for (int i = 0; i < frames; i++) {
+        run(200);
+        frame_now(code, valid);
+        assert(last.kind == JOB_LISTEN && out);
+    }
+}
+
+// A new TV with Volume up taught as 9, and Power next.
+static Remote *second_button(void)
+{
+    add("TV", 0, NULL);
+    press(9, true);
+    Remote *r = last.remote;
+    saved(true);
+    tap_text("Not now");
+    LIT(TV, "power");
+    return r;
+}
+
+static void test_held_through_save(void)
+{
+    static const int saves[] = {0, 400, 1500};
+    for (int i = 0; i < 3; i++) {
+        Remote *r = second_button();
+        press(1, true);
+        run((uint32_t)saves[i]);
+        saved(true);
+        LIT(TV, "input");
+        hold_on(1, true, 8);
+        assert(r->count == 2 && says("Press Input") && !says("Same as"));
+    }
+}
+
+static void test_held_through_skip(void)
+{
+    Remote *r = second_button();
+    press(1, true);
+    saved(true);
+    hold_on(1, true, 2);
+    tap_text("Skip");
+    run(900);   // a cancel takes up to a second, and nobody listens meanwhile
+    cancelled();
+    LIT(TV, "ch_up");
+    hold_on(1, true, 6);
+    assert(r->count == 2 && says("Press Channel up") && !says("Same as"));
+
+    // one that was only heard once is held just as well
+    press(7, false);
+    assert(says("Press it again"));
+    tap_text("Skip");
+    run(900);   // a cancel takes up to a second, and nobody listens meanwhile
+    cancelled();
+    hold_on(7, false, 6);
+    assert(r->count == 2 && says("Press Back"));
+
+    // and through a tap on another button
+    press(6, false);
+    tap_taught(TV, "mute");
+    run(900);   // a cancel takes up to a second, and nobody listens meanwhile
+    cancelled();
+    hold_on(6, false, 6);
+    assert(r->count == 2 && says("Press Mute"));
+}
+
+static void test_next_button_at_once(void)
+{
+    Remote *r = second_button();
+    press(1, true);
+    saved(true);
+    frame_now(2, true);   // a different one, straight away
+    assert(last.kind == JOB_SAVE && r->count == 3 && remote_button(r, "input"));
+    saved(true);
+    hold_on(2, true, 4);
+    assert(r->count == 3);
+}
+
+static void test_same_as(void)
+{
+    Remote *r = second_button();
+    press(1, true);
+    saved(true);
+    LIT(TV, "input");
+    memset(feels, 0, sizeof feels);
+    press(1, true);   // Power again, on purpose
+    assert(says("Same as Power") && last.kind == JOB_LISTEN && out && r->count == 2 && feels[FEEL_UNCLEAR] == 1);
+    LIT(TV, "input");
+    shot("teach_same");
+    hold_on(1, true, 4);   // still the same press
+    assert(r->count == 2 && says("Same as Power"));
+    press(1, true);
+    assert(last.kind == JOB_SAVE && r->count == 3);
+    assert(signal_match(&remote_button(r, "input")->signal[0], &remote_button(r, "power")->signal[0]));
+    saved(true);
+
+    // anything else heard instead is a fresh start
+    press(9, true);
+    assert(says("Same as Volume up"));
+    press(3, true);
+    assert(last.kind == JOB_SAVE && r->count == 4);
+    saved(true);
+
+    // the longest label fits; one that needs two presses is accepted on the next one too
+    add("TV", 0, NULL);
+    for (int i = 0; i < 16 && !says("Press Channel down"); i++) {
+        tap_text("Skip");
+        cancelled();
+    }
+    press(4, false);
+    press(4, false);
+    r = last.remote;
+    saved(true);
+    tap_text("Not now");
+    press(4, false);
+    assert(says("Press it again"));
+    press(4, false);
+    assert(says("Same as Channel down") && r->count == 1);
+    shot("teach_same_long");
+    press(4, false);
+    assert(last.kind == JOB_SAVE && r->count == 2);
+    saved(true);
+
+    // the button itself, taught again, is not a duplicate of itself
+    Remote *again = second_button();
+    press(1, true);
+    saved(true);
+    tap_taught(TV, "power");
+    cancelled();
+    press(1, true);
+    assert(last.kind == JOB_SAVE && again->count == 2);
+}
+
 static void test_names_and_limit(void)
 {
     Remote *two[] = {make(TV, "TV", NULL), make(FAN, "Fan", NULL)};
@@ -1722,6 +1849,10 @@ int main(int argc, char **argv)
     test_first_test();
     test_save_failed();
     test_names_and_limit();
+    test_held_through_save();
+    test_held_through_skip();
+    test_next_button_at_once();
+    test_same_as();
 
     puts("UI tests passed");
     lv_deinit();
