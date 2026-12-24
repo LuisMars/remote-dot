@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Home, the remote screens and sending.
 #include "app.h"
+#include "edit.h"
 #include "faces.h"
 #include "teach.h"
 #include <assert.h>
@@ -22,11 +23,13 @@
 #define STACK_END   408   // and of the legend with one word above the other, which reaches higher
 #define WAIT_MS     1000   // a press that waited longer for a sync is forgotten
 #define CANCEL_MS   1200   // or for a listen to stop, which takes up to a second
-#define ITEMS       (BUTTONS_MAX + 4)
+#define ITEMS       (BUTTONS_MAX + 8)
+#define TITLE_X     (ARROW_X + 52)   // right after the arrow's target
 
-typedef enum { DO_SEND, DO_MORE, DO_HOME, DO_OPEN, DO_ADD, DO_LEARN, DO_RESTORE, DO_TEACH } Action;
+typedef enum { DO_SEND, DO_MORE, DO_HOME, DO_OPEN, DO_ADD, DO_LEARN, DO_RESTORE, DO_EDIT, DO_NEW_BUTTON,
+               DO_PAGE } Action;
 
-// What a button on screen does. arg: a button of the remote, a remote of the library, or for teach.c.
+// What a button on screen does. arg: a button of the remote, a remote of the library, or for teach.c and edit.c.
 typedef struct { lv_obj_t *obj; Action action; int arg; bool repeats; const char *id; } Item;
 
 static struct {
@@ -268,19 +271,52 @@ static int legend(const Remote *r, bool stacked)
     return x;
 }
 
-#define TITLE_X (ARROW_X + 52)   // right after the arrow's target
+// A button in the top bar. A fill to the edge would be cut off, so a press shows in a smaller shape.
+static lv_obj_t *bar_button(Action action, int x, int w, int glow_x, int glow_y, int glow_w)
+{
+    lv_obj_t *o = button(lv_screen_active(), action, 0, LOOK_CLEAR, x, 0, w, BAR_H);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_PRESSED);
+    lv_obj_t *glow = box(o, glow_x, glow_y, glow_w, BAR_H - 2 * glow_y);
+    fill(glow, TEXT, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_bg_opa(glow, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(glow, LV_OPA_COVER, LV_STATE_PRESSED);
+    return o;
+}
 
-// The remote's name between the arrow and the legend: in the middle of the glass if it fits there.
+
+#define MARK_W 20   // the chevron that says the name opens Edit
+#define MARK_GAP 6
+
+// The remote's name between the arrow and the legend: in the middle of the glass if it fits there. It
+// opens Edit, which the chevron beside it says; under it, when a long name leaves no room beside.
 static void title(const char *name, int right)
 {
     int left = TITLE_X, middle = SCREEN_W / 2;
     int half = right - middle < middle - left ? right - middle : middle - left;
     lv_point_t size;
     lv_text_get_size(&size, name, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    bool centred = size.x <= 2 * half;
-    name_text(lv_screen_active(), name, &kui_font_name, centred ? 2 * half : right - left, 1, &ui.title);
-    lv_obj_set_style_text_color(ui.title, lv_color_hex(TEXT), 0);
-    lv_obj_set_pos(ui.title, centred ? middle - half : left, ARROW_Y - lv_font_get_line_height(&kui_font_name) / 2);
+    bool under = size.x + MARK_GAP + MARK_W > right - left;
+    int name_width = size.x < right - left ? size.x : right - left;
+    int width = under ? name_width : name_width + MARK_GAP + MARK_W;
+    int x = width <= 2 * half ? middle - width / 2 : left;
+    int wide = width + 16 > 88 ? width + 16 : 88;
+    if (wide > right - left) wide = right - left;
+    int from = x + width / 2 - wide / 2;
+    if (from + wide > right) from = right - wide;
+    if (from < left) from = left;
+    lv_obj_t *o = bar_button(DO_EDIT, from, wide, 0, 12, wide);   // that low, its glow clears the curve
+    ui.title = o;   // hidden, button and all, while a message takes its place
+    lv_obj_t *label;
+    name_text(o, name, &kui_font_name, name_width, 1, &label);
+    lv_obj_set_pos(label, x - from, ARROW_Y - (under ? 3 : 0) - lv_font_get_line_height(&kui_font_name) / 2);
+    static const lv_point_precise_t chevron[] = {{2, 2}, {10, 9}, {18, 2}};
+    lv_obj_t *mark = lv_line_create(o);
+    lv_line_set_points(mark, chevron, 3);
+    lv_obj_set_style_line_width(mark, 3, 0);
+    lv_obj_set_style_line_rounded(mark, true, 0);
+    lv_obj_set_style_line_color(mark, lv_color_hex(MUTED), 0);
+    lv_obj_set_pos(mark, under ? x - from + width / 2 - MARK_W / 2 : x - from + name_width + MARK_GAP,
+                   under ? 46 : ARROW_Y - 4);
 }
 
 // A column that scrolls, for lists that outgrow the glass. The tiles scroll it; it takes no presses of its own.
@@ -311,8 +347,21 @@ static void grid_page(const Remote *r)
         lv_obj_center(label);
         shown++;
     }
+    // and the tile that adds one
+    lv_obj_t *add = button(column, DO_NEW_BUTTON, 0, LOOK_CLEAR, shown % 2 * (width + 8), shown / 2 * 104, width, 96);
+    lv_obj_set_style_border_width(add, 2, 0);
+    lv_obj_set_style_border_color(add, lv_color_hex(RIM), 0);
+    lv_obj_set_style_bg_color(add, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(add, LV_OPA_COVER, LV_STATE_CHECKED);
+    lv_obj_set_style_border_color(add, lv_color_hex(TEXT), LV_STATE_CHECKED);
+    lv_obj_align(text(add, LV_SYMBOL_PLUS, &lv_font_montserrat_32, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -16);
+    lv_obj_align(text(add, "Add button", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 20);
+    shown++;
     if (ui.cell >= shown) ui.cell = shown - 1;
-    lv_obj_set_state(ui.items[ui.count - shown + ui.cell].obj, LV_STATE_CHECKED, true);
+    lv_obj_t *chosen = ui.items[ui.count - shown + ui.cell].obj;
+    lv_obj_set_state(chosen, LV_STATE_CHECKED, true);
+    lv_obj_update_layout(column);
+    lv_obj_scroll_to_view(chosen, LV_ANIM_OFF);
     if (!more) return;
     lv_obj_t *next = button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 368, LIST_Y, 92, LIST_END - LIST_Y);
     lv_obj_set_style_radius(next, 32, 0);
@@ -322,12 +371,8 @@ static void grid_page(const Remote *r)
 // The arrow at the top left.
 static void arrow(Action action, int arg)
 {
-    lv_obj_t *back = button(lv_screen_active(), action, arg, LOOK_CLEAR, ARROW_X - 44, 0, 88, BAR_H);
-    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, LV_STATE_PRESSED);   // a fill to the edge would be cut off
-    lv_obj_t *glow = box(back, 20, 10, 48, 40);
-    fill(glow, TEXT, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_bg_opa(glow, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_opa(glow, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_t *back = bar_button(action, ARROW_X - 44, 88, 20, 10, 48);
+    ui.items[ui.count - 1].arg = arg;
     put_icon(back, &kui_glyph_chev_l_30, TEXT);
 }
 
@@ -347,8 +392,9 @@ static void remote_screen(void)
 
     if (!r->count) {
         words("No buttons yet", &kui_font_title, TEXT, 251, 108, 340);
-        put_word(button(lv_screen_active(), DO_LEARN, 0, LOOK_ACTION, 101, 148, 300, 136), "Learn buttons",
-                 &kui_font_name);
+        bool own = r->kind == OTHER;   // no layout to learn: its buttons are named
+        put_word(button(lv_screen_active(), own ? DO_NEW_BUTTON : DO_LEARN, 0, LOOK_ACTION, 101, 148, 300, 136),
+                 own ? "Add button" : "Learn buttons", &kui_font_name);
         words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, MUTED, 251, 336, 380);
     } else if (is_grid()) grid_page(r);
     else if (!layout_pages(r)) keys_only_page(r);
@@ -446,6 +492,7 @@ static void build(void)
     ui.waiting.on = false;   // its button is gone, so the press is too
     if (ui.busy == JOB_RESTORE) words("Restoring from SD...", &kui_font_name, MUTED, 251, 205, 340);
     else if (!ui.loaded) words("Opening remotes...", &kui_font_name, MUTED, 251, 205, 340);
+    else if (edit_on()) edit_build();
     else if (teach_on()) teach_build();
     else if (ui.home) home_screen();
     else remote_screen();
@@ -456,10 +503,10 @@ static void build(void)
 
 lv_obj_t *screen_button(int what, Look look, int x, int y, int w, int h)
 {
-    return button(lv_screen_active(), DO_TEACH, what, look, x, y, w, h);
+    return button(lv_screen_active(), DO_PAGE, what, look, x, y, w, h);
 }
 
-void screen_arrow(int what) { arrow(DO_TEACH, what); }
+void screen_arrow(int what) { arrow(DO_PAGE, what); }
 void screen_changed(void) { ui.dirty = true; }
 void screen_submit(Job job) { start(job); }
 int screen_busy(void) { return ui.busy; }
@@ -488,6 +535,19 @@ static void open_remote(int index)
 
 void screen_home(void) { open_home(); }
 void screen_open(int remote) { open_remote(remote); }
+
+void screen_named(int remote, const char *id)
+{
+    open_remote(remote);
+    const Remote *r = current();
+    if (!named(r)) return;
+    ui.page = main_pages(r);
+    for (int i = 0; i < r->count; i++) {
+        if (strncmp(r->buttons[i].id, "x:", 2)) continue;
+        if (id && is(r->buttons[i].id, id)) break;
+        ui.cell++;
+    }
+}
 
 // A send, now or as soon as the sync, or the end of a listen that teaching left behind, is over.
 static void press_send(const Item *item, Key key, bool held, uint32_t at)
@@ -538,7 +598,18 @@ static void act(const Item *item, Key key, bool held, uint32_t at)
         ui.message_until = ui.idle_at = 0;
         teach_learn(current(), ui.index);
         break;
-    case DO_TEACH: teach_tap(item->arg); break;
+    case DO_EDIT:
+        ui.message_until = ui.idle_at = 0;
+        edit_open(current(), ui.index);
+        break;
+    case DO_NEW_BUTTON:
+        ui.message_until = ui.idle_at = 0;
+        edit_add_button(current(), false, ui.index, false, "");
+        break;
+    case DO_PAGE:
+        if (edit_on()) edit_tap(item->arg);
+        else teach_tap(item->arg);
+        break;
     case DO_OPEN: open_remote(item->arg); break;
     case DO_RESTORE:
         ui.restore_failed = false;
@@ -602,7 +673,7 @@ static void touched(lv_event_t *e)
         return;
     }
     int dx = p.x - ui.touch.x, dy = p.y - ui.touch.y;
-    if (!ui.home && !teach_on() && ui.loaded && abs(dx) >= SWIPE_PX && abs(dx) > abs(dy)) {
+    if (!ui.home && !teach_on() && !edit_on() && ui.loaded && abs(dx) >= SWIPE_PX && abs(dx) > abs(dy)) {
         ui.touch.swiped = true;
         leave();
     } else if (ui.touch.obj && !ui.touch.left && !inside(ui.touch.obj, p)) leave();
@@ -661,13 +732,19 @@ static void remote_key(Key key)
     Remote *r = current();
     if (!r->count) {
         if (key == K_BACK) open_home();
-        else if (key == K_ACTION) feel(FEEL_PRESS);
+        else if (key == K_ACTION) {   // the one thing to do here
+            int i = 0;
+            while (ui.items[i].action != DO_LEARN && ui.items[i].action != DO_NEW_BUTTON) i++;
+            act(&ui.items[i], key, false, lv_tick_get());
+        }
         return;
     }
     if (is_grid()) {
         int first = 0, count = 0;
-        while (ui.items[first].action != DO_SEND) first++;
-        while (first + count < ui.count && ui.items[first + count].action == DO_SEND) count++;
+        while (ui.items[first].action != DO_SEND && ui.items[first].action != DO_NEW_BUTTON) first++;
+        while (first + count < ui.count &&
+               (ui.items[first + count].action == DO_SEND || ui.items[first + count].action == DO_NEW_BUTTON))
+            count++;
         if (key == K_BACK) {
             if (!main_pages(r)) open_home();
             else ui.page = 0, ui.dirty = true, feel(FEEL_PRESS);
@@ -702,7 +779,8 @@ void ui_key(Key key, bool pressed)
     }
     if (ui.dirty) build();
     if (!ui.loaded || blocked()) return;
-    if (teach_on()) teach_key(key);
+    if (edit_on()) edit_key(key);
+    else if (teach_on()) teach_key(key);
     else if (ui.home) home_key(key);
     else remote_key(key);
 }
@@ -714,10 +792,9 @@ void ui_answer(const Answer *answer)
     ui.busy = -1;
     if (answer->kind == JOB_LISTEN || answer->kind == JOB_SAVE || (answer->kind == JOB_SEND && teach_on())) {
         teach_answer(answer);
-        if (teach_on()) {   // at once, so that no finger meets the old screen; then the feedback
-            if (ui.dirty) build();
-            teach_tick();
-        }
+        // at once, so that no finger meets the old screen; then the feedback
+        if (ui.dirty && (answer->kind != JOB_LISTEN || teach_on())) build();
+        if (teach_on()) teach_tick();
     } else if (answer->kind == JOB_SEND) {
         if (answer->ok) {
             if (!ui.send.sent) {
@@ -787,6 +864,7 @@ void ui_tick(void)
         }
     }
     if (ui.dirty) build();
+    if (edit_on()) edit_tick();
     if (teach_on()) teach_tick();
     if (passed(ui.idle_at)) {
         ui.idle_at = 0;
@@ -803,6 +881,7 @@ void ui_start(void)
     ui.selected = ui.busy = -1;
     ui.send.key = K_NONE;
     faces_init();
+    edit_reset();
     teach_reset();
     lv_obj_t *screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_black(), 0);

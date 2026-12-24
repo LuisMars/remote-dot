@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Edit screen, and the names typed for buttons and remotes. ui.c lends the screen, as to teach.c.
+#pragma once
+
+#include "app.h"
+
+void edit_reset(void);
+bool edit_on(void);
+void edit_open(Remote *r, int index);   // the Edit screen of the library's remote at index
+// Asks for a button's name, then teaches it. fresh: r is new, not in the library, and ours to free.
+// from_menu: going back leads to the Edit screen.
+void edit_add_button(Remote *r, bool fresh, int index, bool from_menu, const char *name);
+void edit_new_remote(Remote *r);        // a new remote, ours to free: its name, then its first button's
+
+// While edit_on() only.
+void edit_build(void);
+void edit_tap(int what);
+void edit_key(Key key);
+void edit_tick(void);

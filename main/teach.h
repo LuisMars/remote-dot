@@ -16,13 +16,16 @@ int screen_busy(void);              // the JobKind outstanding, or -1
 Library *screen_library(void);
 void screen_home(void);
 void screen_open(int remote);
+void screen_named(int remote, const char *id);   // its named buttons, id selected; NULL: the one that adds
 
-// What ui.c calls. teach_build, teach_tap, teach_key and teach_tick only while teach_on(); teach_answer
+// What ui.c and edit.c call. teach_build, teach_tap, teach_key and teach_tick only while teach_on(); teach_answer
 // also after, for a listen that was still out.
 void teach_reset(void);
 bool teach_on(void);
 void teach_add(void);                       // the Add remote screen
 void teach_learn(Remote *r, int index);     // teaches the library's remote at index
+// Teaches one named button, then shows it among the others. fresh: r is new and not in the library.
+void teach_button(Remote *r, bool fresh, int index, const char *name, bool from_menu);
 void teach_build(void);
 void teach_tap(int what);
 void teach_key(Key key);

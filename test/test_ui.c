@@ -2,6 +2,7 @@
 // The real UI on a native LVGL display. submit() records the job and the test supplies answers.
 #include "app.h"
 #include "faces.h"
+#include "typing.h"
 #include "lvgl.h"
 #include "src/misc/lv_text_private.h"
 #include <assert.h>
@@ -310,13 +311,17 @@ static void usable(const char *screen)
         }
         if (!lv_obj_is_clickable(o)) continue;
         int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
-        CHECK(w >= 88 && (h >= 88 || (a.y1 == 0 && h == 60)), "target at %d,%d is %dx%d", (int)a.x1, (int)a.y1, w, h);
+        // a keyboard cannot have 88 px keys: they are at least 44 high and as wide as ten in a row allow
+        bool key = lv_obj_has_state(o, KEY_STATE);
+        if (key) CHECK(w >= 40 && h >= 44, "key at %d,%d is %dx%d", (int)a.x1, (int)a.y1, w, h);
+        else CHECK(w >= 88 && (h >= 88 || (a.y1 == 0 && h == 60)), "target at %d,%d is %dx%d", (int)a.x1, (int)a.y1, w, h);
         for (int j = i + 1; j < object_count; j++) {
             if (!lv_obj_is_clickable(objects[j].obj)) continue;
             const lv_area_t *p = &objects[i].seen, *q = &objects[j].seen;
             int dx = q->x1 - p->x2 - 1 > p->x1 - q->x2 - 1 ? q->x1 - p->x2 - 1 : p->x1 - q->x2 - 1;
             int dy = q->y1 - p->y2 - 1 > p->y1 - q->y2 - 1 ? q->y1 - p->y2 - 1 : p->y1 - q->y2 - 1;
-            CHECK(dx >= 8 || dy >= 8, "targets at %d,%d and %d,%d are too close", (int)p->x1, (int)p->y1,
+            int gap = key && lv_obj_has_state(objects[j].obj, KEY_STATE) ? 4 : 8;
+            CHECK(dx >= gap || dy >= gap, "targets at %d,%d and %d,%d are too close", (int)p->x1, (int)p->y1,
                   (int)q->x1, (int)q->y1);
         }
         bool border = lv_obj_get_style_border_width(o, LV_PART_MAIN) > 0;
@@ -773,7 +778,7 @@ static void test_tv_keys(void)
     boot(FINE, 1, &r);
     tap_text("TV");
     Placed placed[PLACED_MAX];
-    assert(clickables(lv_screen_active()) == layout_place(r, 0, placed) + 1);   // the legend is no button
+    assert(clickables(lv_screen_active()) == layout_place(r, 0, placed) + 2);   // the arrow and the title; the legend is no button
     assert(says("OK") && says("Back") && !says("More"));
     lv_area_t ok, back;
     lv_obj_get_coords(find_label(lv_screen_active(), "OK"), &ok);
@@ -807,7 +812,7 @@ static void test_tv_keys(void)
     boot(FINE, 1, &nav);
     tap_text("TV");
     assert(says("Use the D-pad") && says("OK") && says("Back") && !says("More"));
-    assert(clickables(lv_screen_active()) == 1);
+    assert(clickables(lv_screen_active()) == 2);
     shot("tv_navigation");
     jobs = 0;
     for (int k = 0; k < K_NONE; k++) {
@@ -848,7 +853,7 @@ static void test_partial(void)
         shot(cases[i].name);
         // only what was learned, and the arrow
         Placed placed[PLACED_MAX];
-        assert(clickables(lv_screen_active()) == layout_place(r, 0, placed) + 1);
+        assert(clickables(lv_screen_active()) == layout_place(r, 0, placed) + 2);
         for (int y = 100; y < 400; y += 20)
             for (int x = 20; x < 480; x += 20) {
                 int hit = 0;
@@ -1322,7 +1327,7 @@ static void test_add(void)
 {
     boot(FINE, 0, NULL);
     tap_text("Add remote");
-    assert(says("TV") && says("Soundbar") && says("Fan") && says("Lights") && !says("Other") && !jobs);
+    assert(says("TV") && says("Soundbar") && says("Fan") && says("Lights") && says("Other") && !jobs);
     shot("add");
     key(K_RIGHT);
     key(K_RIGHT);
@@ -1491,6 +1496,7 @@ static void test_walk(void)
         saved(true);
     }
     assert(says("All done") && feels[FEEL_DONE] == 1 && !out);
+    tap_text("Show buttons");
     shot("teach_done");
     tap_taught(LIGHTS, "off");
     assert(last.kind == JOB_LISTEN && out && says("Press Off"));
@@ -1864,6 +1870,7 @@ static void test_lights_and_waits(void)
         if (!i) tap_text("Not now");
     }
     int waiting = feels[FEEL_WAITING];
+    tap_text("Show buttons");
     tap_taught(LIGHTS, "off");
     run(900);
     assert(feels[FEEL_WAITING] == waiting && out);
@@ -2067,6 +2074,527 @@ static void test_names_and_limit(void)
     assert(says("Remotes") && library->count == REMOTES_MAX);
 }
 
+// ---- Extra buttons ----
+
+static lv_obj_t *find_exact(lv_obj_t *from, const char *text)
+{
+    if (lv_obj_check_type(from, &lv_label_class) && !lv_obj_is_hidden(from) && !strcmp(lv_label_get_text(from), text))
+        return from;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(from); i++) {
+        lv_obj_t *found = find_exact(lv_obj_get_child(from, (int32_t)i), text);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static lv_obj_t *kb_key(const char *label)
+{
+    lv_obj_t *o = find_exact(lv_screen_active(), label);
+    if (!o) printf("no key %s\n", label);
+    assert(o);
+    lv_obj_t *key = lv_obj_get_parent(o);
+    assert(lv_obj_has_state(key, KEY_STATE));
+    return key;
+}
+
+static void tap_key(const char *label)
+{
+    lv_area_t a;
+    lv_obj_get_coords(kb_key(label), &a);
+    tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+}
+
+static bool focused(const char *label) { return is_colour(kb_key(label), COLOR_BLUE); }
+
+// What has been typed, or what the empty field says.
+static bool field(const char *text) { return !strcmp(typing_text(), text) || find_exact(lv_screen_active(), text) != NULL; }
+
+// Lower case letters and spaces, on the QWERTY keys.
+static void type_keys(const char *text)
+{
+    if (find_exact(lv_screen_active(), "QWERTY")) tap_key("QWERTY");
+    for (const char *c = text; *c; c++) {
+        char label[2] = {*c, 0};
+        tap_key(*c == ' ' ? "Space" : label);
+    }
+}
+
+static const Signal *named_signal(Remote *r, const char *name)
+{
+    char id[LABEL_MAX + 3];
+    snprintf(id, sizeof id, "x:%s", name);
+    Button *b = remote_button(r, id);
+    return b ? &b->signal[0] : NULL;
+}
+
+static bool selected(const char *name)
+{
+    lv_obj_t *label = find_exact(lv_screen_active(), name);
+    return label && is_colour(lv_obj_get_parent(label), COLOR_BLUE);
+}
+
+// A TV with Netflix on the named page, that page open.
+static Remote *named_page(void)
+{
+    Remote *r = make(TV, "TV", "power vol_up x:Netflix");
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    tap_text("More");
+    assert(says("Netflix") && says("Add button"));
+    jobs = 0;
+    return r;
+}
+
+static void test_typing(void)
+{
+    Remote *r = named_page();
+    shot("grid_add");
+    tap_text("Add button");
+    assert(field("Button name") && says("2 abc") && says("Done") && !jobs);
+    assert(focused("2 abc"));
+    shot("type_empty");
+
+    // no name, and a name of spaces only
+    tap_key("Done");
+    assert(says("Enter a name") && says("2 abc"));
+    shot("type_no_name");
+    tap_key("Next");
+    tap_key("0 Space");
+    assert(!says("Enter a name"));
+    tap_key("Done");
+    assert(says("Enter a name"));
+    tap_key(LV_SYMBOL_BACKSPACE);
+
+    // the taps of a keypad cycle, and a name starts with a capital
+    tap_key("2 abc");
+    tap_key("2 abc");
+    assert(field("B"));
+    shot("type_pending");
+    run(900);
+    tap_key("2 abc");
+    assert(field("Ba"));
+    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key(LV_SYMBOL_BACKSPACE);
+    assert(field("Button name"));
+
+    type_keys("netflix");
+    assert(field("Netflix") && focused("x"));
+    shot("type_qwerty");
+    tap_key("Done");
+    assert(says("That name is used") && !jobs);
+    shot("type_name_used");
+    tap_key(LV_SYMBOL_BACKSPACE);
+    assert(field("Netfli"));
+
+    // other layers, and capitals by choice
+    tap_key("123");
+    shot("type_symbols");
+    tap_key("7");
+    assert(field("Netfli7"));
+    tap_key("ABC");   // back to the letters
+    tap_key("ABC");   // and to capitals
+    assert(says("Q"));
+    shot("type_capitals");
+    tap_key("T");
+    tap_key("V");
+    assert(field("Netfli7TV"));
+    tap_key("Clear");
+    tap_key("abc");
+    tap_key("a");
+    assert(field("a"));   // asked for small letters, so no capital is forced
+    tap_key("Keypad");
+    shot("type_keypad");
+
+    // a long name keeps its end in view
+    type_keys("bcdefghijklmnopqrstuvwxyzabc");
+    assert(strlen(typing_text()) == LABEL_MAX - 1);
+    shot("type_long");
+
+    // the arrow cancels, and the page is as it was
+    go_home();
+    assert(says("Netflix") && selected("Add button") && r->count == 3 && !jobs);
+}
+
+static void test_typing_keys(void)
+{
+    named_page();
+    key(K_DOWN);   // Netflix, then the add tile beside it
+    key(K_RIGHT);
+    assert(selected("Add button"));
+    shot("grid_add_focus");
+    key(K_ACTION);
+    assert(field("Button name"));
+    key(K_ACTION);
+    assert(field("A") && focused("2 abc"));
+    key(K_RIGHT);
+    assert(focused("3 def"));
+    key(K_ACTION);
+    assert(field("Ad"));
+    shot("type_keys");
+    key(K_DOWN);
+    assert(focused("6 mno"));
+    key(K_BACK);
+    key(K_BACK);
+    assert(field("Button name"));
+    key(K_BACK);   // nothing left to delete
+    assert(says("Netflix") && selected("Add button") && !jobs);
+}
+
+static void test_add_button(void)
+{
+    Remote *r = named_page();
+    tap_text("Add button");
+    type_keys("guide ");
+    memset(feels, 0, sizeof feels);
+    tap_key("Done");
+    assert(says("Press Guide") && says("Cancel") && !says("Skip") && last.kind == JOB_LISTEN && out);
+    assert(feels[FEEL_WAITING] == 1 && r->count == 3);
+    shot("teach_named");
+    press(1, false);
+    assert(says("Press it again"));
+    shot("teach_named_again");
+    press(1, false);
+    assert(last.kind == JOB_SAVE && last.remote == r && r->count == 4 && named_signal(r, "Guide"));
+    saved(true);
+    run(500);   // the two presses stay up a moment
+    assert(says("Netflix") && selected("Guide") && !out && !says("Aim the top edge"));
+    shot("grid_added");
+
+    // the next one straight away; a signal another button sends is pointed out
+    tap_text("Add button");
+    type_keys("info");
+    tap_key("Done");
+    press(1, false);
+    press(1, false);
+    assert(says("Same as Guide") && r->count == 4);
+    press(2, true);
+    saved(true);
+    assert(selected("Info") && r->count == 5);
+
+    // Cancel adds nothing, by touch, key or arrow
+    for (int how = 0; how < 3; how++) {
+        tap_text("Add button");
+        type_keys("zoom");
+        tap_key("Done");
+        if (!how) tap_text("Cancel");
+        else if (how == 1) key(K_BACK);
+        else go_home();
+        assert(says("Netflix") && selected("Add button") && r->count == 5);
+        cancelled();
+    }
+
+    // D-pad and blue do nothing here
+    tap_text("Add button");
+    type_keys("zoom");
+    tap_key("Done");
+    key(K_ACTION);
+    key(K_UP);
+    key(K_RIGHT);
+    assert(says("Press Zoom") && out);
+    press(3, true);
+    saved(false);
+    assert(says("Could not save") && says("Try again"));
+    shot("teach_named_save_failed");
+    go_home();
+    assert(r->count == 5 && !named_signal(r, "Zoom"));
+
+    // a long name does not fit the bar, and is still shown in full
+    tap_text("Add button");
+    type_keys("living room lamp on off");
+    tap_key("Done");
+    assert(says("Press the button") && says("Living room lamp on off"));
+    shot("teach_named_long");
+    press(4, true);
+    saved(true);
+    tap_text("Add button");
+    type_keys("another long button name");
+    tap_key("Done");
+    press(4, true);
+    assert(says("Same as"));
+    shot("teach_named_same_long");
+}
+
+// A remote without named buttons has no page of them: the title opens Edit, which adds one.
+static void test_edit_add(void)
+{
+    Remote *r = make(TV, "TV", "power vol_up");
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    assert(!says("More"));
+    tap_text("TV");
+    assert(says("Add button") && !jobs);
+    shot("edit_add_only");
+    key(K_BACK);
+    assert(says("Vol") && !says("Add button"));
+
+    tap_text("TV");
+    tap_text("Add button");
+    assert(field("Button name"));
+    go_home();   // back to Edit
+    assert(says("Add button") && says("Edit"));
+    tap_text("Add button");
+    type_keys("sleep");
+    tap_key("Done");
+    tap_text("Cancel");
+    assert(says("Edit") && says("Add button"));
+    cancelled();
+    tap_text("Add button");
+    type_keys("sleep");
+    tap_key("Done");
+    press(1, true);
+    saved(true);
+    assert(selected("Sleep") && says("More"));
+    tap_text("More");
+    assert(says("Vol"));
+
+    // a slot's name is taken too
+    tap_text("TV");
+    tap_text("Add button");
+    type_keys("power");
+    tap_key("Done");
+    assert(says("That name is used"));
+
+    // an Other remote with nothing on it is offered a named button
+    Remote *empty = make(OTHER, "Heater", "");
+    boot(FINE, 1, &empty);
+    tap_text("Heater");
+    assert(says("Add button") && !says("Learn buttons"));
+    shot("other_empty");
+    tap_text("Add button");
+    type_keys("on");
+    tap_key("Done");
+    press(1, true);
+    saved(true);
+    assert(says("Aim the top edge"));
+    tap_text("Not now");
+    assert(selected("On") && empty->count == 1);
+
+    // and no more than fit
+    Remote *full = make(TV, "TV", "power");
+    for (int i = 0; i < BUTTONS_MAX - LAYOUTS[TV].count; i++) {
+        char id[16];
+        snprintf(id, sizeof id, "x:%d", i);
+        learn(full, id, 1);
+    }
+    boot(FINE, 1, &full);
+    tap_text("TV");
+    tap_text("TV");
+    tap_text("Add button");
+    assert(says("No room for more buttons") && !says("2 abc"));
+    shot("buttons_full");
+    tap_text("OK");
+    assert(says("Add button") && says("Edit"));
+}
+
+static void test_done_add(void)
+{
+    add("Lights", 0, NULL);
+    for (int i = 0; i < LAYOUTS[LIGHTS].count; i++) {
+        press((uint8_t)(i + 1), true);
+        saved(true);
+        if (!i) tap_text("Not now");
+    }
+    assert(says("All done") && says("Add button") && says("Finish") && says("6 buttons learned") && !out);
+    shot("done_choice");
+    key(K_UP);
+    assert(field("Button name"));
+    assert(library->count == 1);
+    go_home();
+    assert(says("Warm"));   // the remote itself
+
+    add("Lights", 0, NULL);
+    for (int i = 0; i < LAYOUTS[LIGHTS].count; i++) {
+        tap_text("Skip");
+        cancelled();
+    }
+    assert(says("No buttons learned"));
+    shot("done_nothing");
+    tap_text("Add button");
+    type_keys("night");
+    tap_key("Done");
+    assert(!library->count);
+    press(9, true);
+    Remote *r = last.remote;
+    saved(true);
+    tap_text("Not now");
+    assert(library->count == 1 && library->items[0] == r && selected("Night"));
+
+    // given up on, nothing is left
+    add("Lights", 0, NULL);
+    for (int i = 0; i < LAYOUTS[LIGHTS].count; i++) {
+        tap_text("Skip");
+        cancelled();
+    }
+    tap_text("Add button");
+    go_home();
+    assert(says("No remotes yet") && !library->count);
+}
+
+static void test_other(void)
+{
+    Remote *tv = make(TV, "TV", "power");
+    boot(FINE, 1, &tv);
+    tap_text("Add\n");
+    shot("add_five");
+    tap_text("Other");
+    assert(field("Remote name") && !jobs);
+    shot("type_remote");
+    type_keys("tv");
+    tap_key("Done");
+    assert(says("That name is used"));
+    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key(LV_SYMBOL_BACKSPACE);
+    go_home();
+    assert(says("Soundbar") && says("Other"));
+
+    // the D-pad reaches it, to the right of the four
+    key(K_RIGHT);
+    key(K_RIGHT);
+    key(K_RIGHT);
+    shot("add_other_focus");
+    key(K_ACTION);
+    assert(field("Remote name"));
+    type_keys("projector");
+    tap_key("Done");
+    assert(field("Button name"));
+    go_home();   // back to the remote's name, which is still there
+    assert(field("Projector"));
+    tap_key("Done");
+    type_keys("power");
+    tap_key("Done");
+    assert(says("Press Power") && library->count == 1);
+    press(1, true);
+    Remote *r = last.remote;
+    assert(r->kind == OTHER && !strcmp(r->name, "Projector") && r->order == 1);
+    saved(true);
+    assert(says("Aim the top edge"));
+    shot("test_named");
+    tap_text("Send test");
+    assert(last.kind == JOB_SEND && last.signal == named_signal(r, "Power"));
+    sent();
+    tap_text("Yes");
+    saved(true);
+    assert(selected("Power") && library->count == 2 && library->items[1] == r);
+    shot("other_added");
+
+    // left before anything is learned, it was never there
+    tap_text("Add button");
+    go_home();
+    go_home();
+    answer(true);   // Home's sync, which a listen would wait for
+    tap_text("Add\n");
+    tap_text("Other");
+    type_keys("amp");
+    tap_key("Done");
+    type_keys("on");
+    tap_key("Done");
+    tap_text("Cancel");
+    assert(field("On"));   // one step back at a time, with what was typed
+    cancelled();
+    go_home();
+    assert(field("Amp"));
+    go_home();
+    assert(says("Soundbar"));
+    go_home();
+    assert(says("Remotes") && library->count == 2);
+}
+
+// ---- Teaching again ----
+
+static void open_teach(const char *name)
+{
+    tap_text(name);
+    tap_text("Teach buttons");
+}
+
+static void test_teach_again(void)
+{
+    // everything taught: nothing is lit until a button is tapped
+    Remote *r = make(TV, "TV", NULL);
+    r->sends = 3;
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    tap_text("TV");
+    assert(says("Teach buttons") && says("Add button") && !jobs);
+    shot("edit");
+    key(K_DOWN);
+    shot("edit_focus");
+    key(K_UP);
+    key(K_ACTION);
+    assert(says("Tap one to change it") && !lit(TV) && !out && !feels[FEEL_DONE]);
+    shot("teach_change");
+
+    static Signal old[BUTTONS_MAX];
+    for (int i = 0; i < r->count; i++) old[i] = r->buttons[i].signal[0];
+    const int count = r->count;
+    tap_taught(TV, "power");
+    assert(says("Press Power") && out && last.kind == JOB_LISTEN);
+    LIT(TV, "power");
+    shot("teach_change_lit");
+    // its own old signal is not "Same as"
+    Signal own = remote_button(r, "power")->signal[0];
+    Answer a = {.kind = JOB_LISTEN, .ok = true, .n = own.n, .at_ms = lv_tick_get()};
+    memcpy(a.us, own.us, own.n * sizeof a.us[0]);
+    reply(a);
+    assert(!says("Same as"));
+    press(7, true);
+    assert(last.kind == JOB_SAVE);
+    saved(true);
+    assert(says("Tap one to change it") && !out && !says("Aim the top edge") && r->sends == 3 && r->count == count);
+    for (int i = 0; i < r->count; i++)
+        assert(signal_match(&r->buttons[i].signal[0], &old[i]) == (strcmp(r->buttons[i].id, "power") != 0));
+
+    // the second page is a tap away
+    tap_text("More");
+    tap_taught(TV, "left");
+    assert(says("Press Left") && out);
+    go_home();   // Done: back to the remote, with the old signal
+    assert(says("Vol") && says("OK"));
+    for (int i = 0; i < r->count; i++)
+        if (!strcmp(r->buttons[i].id, "left")) assert(signal_match(&r->buttons[i].signal[0], &old[i]));
+    assert(r->sends == 3);
+    cancelled();
+
+    // the D-pad's blue turns the page too, and red is Done
+    open_teach("TV");
+    key(K_ACTION);
+    assert(says("Menu") && !out);
+    key(K_BACK);
+    assert(says("Vol"));
+
+    // a new signal that cannot be saved leaves the old one
+    Remote *fan = make(FAN, "Fan", NULL);
+    boot(FINE, 1, &fan);
+    tap_text("Fan");
+    open_teach("Fan");
+    assert(says("Finish"));
+    const Signal was = remote_button(fan, "swing")->signal[0];
+    tap_taught(FAN, "swing");
+    press(8, true);
+    saved(false);
+    go_home();
+    assert(signal_match(&remote_button(fan, "swing")->signal[0], &was));
+
+    // some untaught: the first of them is lit, and no test is asked for
+    Remote *some = make(LIGHTS, "Lights", "on off");
+    boot(FINE, 1, &some);
+    tap_text("Lights");
+    open_teach("Lights");
+    LIT(LIGHTS, "brighter");
+    assert(out);
+    press(1, true);
+    saved(true);
+    assert(!says("Aim the top edge") && some->count == 3);
+    go_home();
+
+    // a remote with no layout has only the one row
+    Remote *other = make(OTHER, "Heater", "x:On");
+    boot(FINE, 1, &other);
+    tap_text("Heater");
+    tap_text("Heater");
+    assert(says("Add button") && !says("Teach buttons"));
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -2117,6 +2645,13 @@ int main(int argc, char **argv)
     test_cut_repeats();
     test_skip_as_a_frame_arrives();
     test_getting_ready();
+    test_typing();
+    test_typing_keys();
+    test_add_button();
+    test_edit_add();
+    test_done_add();
+    test_other();
+    test_teach_again();
 
     puts("UI tests passed");
     lv_deinit();

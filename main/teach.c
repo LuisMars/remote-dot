@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "teach.h"
+#include "edit.h"
 #include "faces.h"
 #include <assert.h>
 #include <stdio.h>
@@ -16,12 +17,12 @@
 #define PROMPT_W   266
 
 enum {   // what a button does; below STEPS, it is that step of the walk
-    W_DONE = STEPS, W_SKIP, W_KIND, W_OK = W_KIND + OTHER, W_RETRY, W_SEND, W_LATER, W_YES, W_NO, W_AGAIN,
-    W_RELEARN
+    W_DONE = STEPS, W_SKIP, W_KIND, W_OK = W_KIND + KIND_COUNT, W_RETRY, W_SEND, W_LATER, W_YES, W_NO, W_AGAIN,
+    W_RELEARN, W_ADD, W_SHOW
 };
 
-// HOLD: the walk, shown a moment longer before the test.
-typedef enum { OFF, CHOOSE, FULL, WALK, HOLD, SAVE_FAILED, NO_IR, AIM, ASK, OFFER } Phase;
+// HOLD: the walk, shown a moment longer before the test. FINISHED: what next, once the walk is over.
+typedef enum { OFF, CHOOSE, FULL, WALK, HOLD, FINISHED, SAVE_FAILED, NO_IR, AIM, ASK, OFFER } Phase;
 
 typedef struct { const Slot *slot; Placed at; uint8_t page; } Step;
 
@@ -30,6 +31,10 @@ static struct {
     Remote *remote;
     bool fresh;          // not in the library yet
     int index;           // of an existing one
+    bool single, from_menu;   // one named button rather than the walk; where going back leads
+    bool complete;       // entered to change a button, with nothing left to teach
+    char id[LABEL_MAX + 2];
+    Slot named;
     Step walk[STEPS];    // every slot of the kind, in reading order
     Placed skip[2];      // each page's More cell
     int steps, lit, page, choice;   // lit: a step, -1 when all are done; choice: the D-pad's kind, or -1
@@ -152,9 +157,24 @@ static int next_step(int from)
     return -1;
 }
 
+static void leave(void);
+static int pages(void) { return t.walk[t.steps - 1].page + 1; }
+
 static void advance(void)
 {
+    if (t.single) {   // the one button is done with
+        leave();
+        return;
+    }
     int step = next_step(t.lit);
+    if (step < 0 && t.complete) {   // back to choosing what to change
+        cancel();
+        dark();
+        t.phase = WALK;
+        t.lit = -1;
+        screen_changed();
+        return;
+    }
     if (step >= 0) {
         light_step(step);
         listen();
@@ -162,7 +182,7 @@ static void advance(void)
         return;
     }
     cancel();
-    t.phase = WALK;
+    t.phase = FINISHED;
     t.lit = -1;
     screen_changed();
     if (t.remote->count) say(FEEL_DONE);
@@ -201,6 +221,7 @@ static void plan(Kind kind)
 
 static void begin(Remote *r, bool fresh, int index)
 {
+    t.single = t.complete = false;
     t.remote = r;
     t.fresh = fresh;
     t.index = index;
@@ -214,10 +235,29 @@ static void begin(Remote *r, bool fresh, int index)
     t.sends = r->sends;
     t.page = 0;
     t.prompt = t.wave = NULL;
-    plan(r->kind);
     t.phase = WALK;
+}
+
+static void walk_from_start(Remote *r, bool fresh, int index)
+{
+    begin(r, fresh, index);
+    plan(r->kind);
     t.lit = t.steps - 1;
     advance();
+}
+
+void teach_button(Remote *r, bool fresh, int index, const char *name, bool from_menu)
+{
+    begin(r, fresh, index);
+    t.single = true;
+    t.from_menu = from_menu;
+    snprintf(t.id, sizeof t.id, "x:%s", name);
+    t.named = (Slot){t.id, t.id + 2, false, false};
+    t.walk[0] = (Step){&t.named, {&t.named, 101, 72, 300, 204}, 0};
+    t.steps = 1;
+    light_step(0);
+    listen();
+    screen_changed();
 }
 
 // ---- adding and leaving ----
@@ -239,7 +279,21 @@ void teach_add(void)
     t.choice = -1;
 }
 
-void teach_learn(Remote *r, int index) { begin(r, false, index); }
+// Again, from Edit: the first button still to teach is lit, or none, and a tap chooses one.
+void teach_learn(Remote *r, int index)
+{
+    begin(r, false, index);
+    plan(r->kind);
+    int first = next_step(t.steps - 1);
+    if (first >= 0) {
+        light_step(first);
+        listen();
+    } else {
+        t.complete = true;
+        t.lit = -1;
+    }
+    screen_changed();
+}
 
 static bool taken(const char *name)
 {
@@ -256,11 +310,24 @@ static void create(Kind kind)
     assert(r);
     r->kind = kind;
     r->sends = 1;
-    snprintf(r->name, sizeof r->name, "%s", LAYOUTS[kind].name);
-    for (int i = 2; taken(r->name); i++) snprintf(r->name, sizeof r->name, "%s %d", LAYOUTS[kind].name, i);
     for (int i = 0; i < lib->count; i++)
         if (lib->items[i]->order >= r->order) r->order = lib->items[i]->order + 1;
-    begin(r, true, 0);
+    if (kind == OTHER) {   // it has no layout to walk: its name and its buttons are typed
+        t.phase = OFF;
+        edit_new_remote(r);
+        return;
+    }
+    snprintf(r->name, sizeof r->name, "%s", LAYOUTS[kind].name);
+    for (int i = 2; taken(r->name); i++) snprintf(r->name, sizeof r->name, "%s %d", LAYOUTS[kind].name, i);
+    walk_from_start(r, true, 0);
+}
+
+static void enter_library(void)
+{
+    Library *lib = screen_library();
+    t.index = lib->count;
+    lib->items[lib->count++] = t.remote;
+    t.fresh = false;
 }
 
 // Done: what was saved is kept and opens. A new remote with nothing on it was never there.
@@ -279,17 +346,29 @@ static void leave(void)
     }
     if (t.phase == ASK || t.phase == AIM) t.remote->sends = t.sends;   // three was only being tried
     t.phase = OFF;
-    Library *lib = screen_library();
     if (t.fresh && !t.remote->count) {
+        if (t.single) {   // back to its name, so that nothing typed is lost
+            edit_add_button(t.remote, true, 0, false, t.id + 2);
+            return;
+        }
         free(t.remote);
         screen_home();
         return;
     }
-    if (t.fresh) {
-        t.index = lib->count;
-        lib->items[lib->count++] = t.remote;
-    }
-    screen_open(t.index);
+    if (t.fresh) enter_library();
+    if (!t.single) screen_open(t.index);
+    else if (taught(0)) screen_named(t.index, t.id);
+    else if (t.from_menu) edit_open(t.remote, t.index);
+    else screen_named(t.index, NULL);
+}
+
+static void add_button(void)
+{
+    dark();
+    t.phase = OFF;
+    if (t.fresh && t.remote->count) enter_library();
+    edit_add_button(t.remote, t.fresh, t.index, false, "");
+    t.fresh = false;
 }
 
 // ---- jobs ----
@@ -424,7 +503,7 @@ void teach_answer(const Answer *a)
         }
         t.unsaved = false;
         t.phase = WALK;
-        if (!t.test_due) advance();
+        if (!t.test_due && !(t.single && t.echo_step >= 0)) advance();
         else {
             t.phase = t.echo_step >= 0 ? HOLD : AIM;
             screen_changed();
@@ -447,7 +526,9 @@ static void end_echo(void)
     if (t.echo_step == t.lit && screen_busy() == JOB_SAVE) return;
     int step = t.echo_step;
     t.echo_step = -1;
-    if (t.phase == HOLD) {
+    if (t.phase == HOLD && !t.test_due) {
+        advance();
+    } else if (t.phase == HOLD) {
         t.phase = AIM;
         screen_changed();
     } else if (t.echo_wave) {
@@ -478,12 +559,20 @@ void teach_tap(int what)
         light_step(what);
         listen();
         screen_changed();
+    } else if (what == W_SKIP && t.lit < 0 && pages() > 1) {   // More
+        t.page ^= 1;
+        screen_changed();
     } else if (what == W_SKIP && t.lit < 0) leave();   // Finish
     else if (what == W_SKIP) {
         t.skipped |= 1u << t.lit;
         cancel();
         advance();
-    } else if (what >= W_KIND && what < W_KIND + OTHER) create((Kind)(what - W_KIND));
+    } else if (what >= W_KIND && what < W_KIND + KIND_COUNT) create((Kind)(what - W_KIND));
+    else if (what == W_ADD) add_button();
+    else if (what == W_SHOW) {
+        t.phase = WALK;
+        screen_changed();
+    }
     else if (what == W_RETRY && t.phase == SAVE_FAILED) {
         t.phase = WALK;
         save();
@@ -540,11 +629,14 @@ static int beside(Key key)
     return best;
 }
 
+// Two by two, with Other in a column of its own to their right.
 static void choose(Key key)
 {
     if (key == K_BACK) teach_tap(W_OK);
     else if (t.choice < 0) t.choice = 0;
     else if (key == K_ACTION) teach_tap(W_KIND + t.choice);
+    else if (t.choice == OTHER) t.choice = key == K_LEFT ? 1 : OTHER;
+    else if (key == K_RIGHT && t.choice % 2) t.choice = OTHER;
     else if (key == K_LEFT || key == K_RIGHT) t.choice ^= 1;
     else t.choice ^= 2;
     if (t.phase == CHOOSE) screen_changed();
@@ -564,7 +656,11 @@ void teach_key(Key key)
         choose(key);
         return;
     }
-    if (t.phase == WALK) {
+    if (t.phase == FINISHED) {
+        what = key == K_UP || key == K_RIGHT ? W_ADD : key == K_DOWN ? W_SHOW : key == K_LEFT ? -1 : W_DONE;
+    } else if (t.phase == WALK && t.single) {
+        what = key == K_BACK ? W_DONE : -1;
+    } else if (t.phase == WALK) {
         if (key == K_BACK) what = W_DONE;
         else if (key == K_ACTION) what = W_SKIP;
         else if (t.lit >= 0) what = beside(key);
@@ -681,11 +777,25 @@ static void slot_button(int step)
     if (is_lit) t.wave = wave;
 }
 
+static int width_of(const char *s, const lv_font_t *font)
+{
+    lv_point_t size;
+    lv_text_get_size(&size, s, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return size.x;
+}
+
+// "Press Netflix", or what to say instead when a typed name is too long for the bar.
+static const char *about(char *out, size_t cap, const char *verb, const char *otherwise)
+{
+    snprintf(out, cap, "%s %s", verb, t.walk[t.lit].slot->label);
+    return t.single && width_of(out, &kui_font_button) > PROMPT_W ? otherwise : out;
+}
+
 static const char *prompt(char *out, size_t cap, uint32_t *colour)
 {
     *colour = TEXT;
     if (screen_busy() == JOB_SAVE) return "Saving...";
-    if (t.lit < 0) return "All done";
+    if (t.lit < 0) return "Tap one to change it";   // "a button" does not fit the bar
     if (t.phase == HOLD) return "Learned";
     if (!listening()) {
         *colour = MUTED;
@@ -701,13 +811,11 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
     case LEARN_THIRD: return "Press it once more";
     case LEARN_UNCLEAR: *colour = YELLOW; return "Unclear. Try again";
     case LEARN_TOO_LONG: *colour = YELLOW; return "Too long to copy";
-    default:
-        snprintf(out, cap, "Press %s", t.walk[t.lit].slot->label);
-        return out;
+    default: return about(out, cap, "Press", "Press the button");
     }
 }
 
-// One line in the bar, smaller and then tighter only if it cannot fit.
+// One line in the bar, smaller and then tighter only if it cannot fit; a name too long even so is cut.
 static void set_line(lv_obj_t *o, const char *s, uint32_t colour)
 {
     lv_point_t size;
@@ -719,6 +827,8 @@ static void set_line(lv_obj_t *o, const char *s, uint32_t colour)
     lv_obj_set_style_text_font(o, font, 0);
     lv_obj_set_style_text_color(o, lv_color_hex(colour), 0);
     lv_obj_set_pos(o, PROMPT_X, ARROW_Y - lv_font_get_line_height(font) / 2);
+    lv_label_set_long_mode(o, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(o, lv_font_get_line_height(font));
     lv_label_set_text(o, s);
 }
 
@@ -747,6 +857,36 @@ static lv_obj_t *word_button(int what, Look look, const char *s, int x, int y, i
     return o;
 }
 
+// The one named button, large, with its name in full.
+static void named_button(void)
+{
+    const Placed *p = &t.walk[0].at;
+    lv_obj_t *o = screen_button(0, LOOK_ACTION, p->x, p->y, p->w, p->h), *name;
+    lv_obj_t *front = box(o, 0, 0, p->w, p->h - 46);
+    name_text(front, t.named.label, &kui_font_title, p->w - 40, 2, &name);
+    lv_obj_center(name);
+    t.wave = box(o, 0, 0, 0, 0);
+    place_wave(t.wave, p, true);
+    if (t.echo_step == 0) t.echo_wave = t.wave;
+    lv_obj_add_event_cb(t.wave, draw_wave, LV_EVENT_DRAW_MAIN_END, (void *)0);
+    if (t.phase != HOLD) word_button(W_DONE, LOOK_RED, "Cancel", 101, 292, 300, 92);
+}
+
+static void finished_screen(void)
+{
+    screen_arrow(W_DONE);
+    line("All done", TEXT);
+    char count[32];
+    int n = t.remote->count;
+    if (n) snprintf(count, sizeof count, "%d button%s learned", n, n > 1 ? "s" : "");
+    words(n ? count : "No buttons learned", &kui_font_title, TEXT, 251, 114, 420);
+    word_button(W_DONE, LOOK_BLUE, "Finish", 63, 164, 184, 120);
+    lv_obj_t *add = screen_button(W_ADD, LOOK_KEY, 255, 164, 184, 120);
+    lv_obj_align(text(add, LV_SYMBOL_PLUS, &lv_font_montserrat_32, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -18);
+    lv_obj_align(text(add, "Add button", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 24);
+    word_button(W_SHOW, LOOK_KEY, "Show buttons", 101, 296, 300, 88);
+}
+
 static void walk_screen(void)
 {
     char buffer[48];
@@ -754,18 +894,24 @@ static void walk_screen(void)
     screen_arrow(W_DONE);
     const char *s = prompt(buffer, sizeof buffer, &colour);
     t.prompt = line(s, colour);
+    if (t.single) {
+        named_button();
+        return;
+    }
     for (int i = 0; i < t.steps; i++)
         if (t.walk[i].page == t.page) slot_button(i);
     const Placed *p = &t.skip[t.page];
-    word_button(W_SKIP, LOOK_BLUE, t.lit < 0 ? "Finish" : "Skip", p->x, p->y, p->w, p->h);
+    const char *word = t.lit >= 0 ? "Skip" : pages() > 1 ? "More" : "Finish";   // the arrow is Done
+    word_button(W_SKIP, LOOK_BLUE, word, p->x, p->y, p->w, p->h);
 }
 
 static void choose_screen(void)
 {
     screen_arrow(W_OK);
     line("Add remote", TEXT);
-    for (int i = 0; i < OTHER; i++) {
-        lv_obj_t *o = screen_button(W_KIND + i, LOOK_KEY, 40 + i % 2 * 215, 68 + i / 2 * 163, 207, 155);
+    for (int i = 0; i < KIND_COUNT; i++) {   // as Home has them: two by two, and a column
+        lv_obj_t *o = i == OTHER ? screen_button(W_KIND + i, LOOK_KEY, 362, 68, 100, 318)
+                                 : screen_button(W_KIND + i, LOOK_KEY, 40 + i % 2 * 161, 68 + i / 2 * 163, 153, 155);
         focusable(o);
         lv_obj_align(image(o, kind_icon((Kind)i), TEXT, INK), LV_ALIGN_CENTER, 0, -20);
         lv_obj_align(text(o, LAYOUTS[i].name, &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
@@ -776,8 +922,8 @@ static void choose_screen(void)
 void teach_build(void)
 {
     t.prompt = t.wave = t.echo_wave = NULL;
-    char name[48];
-    if (t.phase >= AIM) snprintf(name, sizeof name, "Test %s", t.walk[t.lit].slot->label);
+    char name[64];
+    const char *test = t.phase >= AIM ? about(name, sizeof name, "Test", "Test the button") : "";
     switch (t.phase) {
     case CHOOSE: choose_screen(); break;
     case FULL:
@@ -788,6 +934,7 @@ void teach_build(void)
         break;
     case WALK:
     case HOLD: walk_screen(); break;
+    case FINISHED: finished_screen(); break;
     case SAVE_FAILED:
     case NO_IR:
         screen_arrow(W_DONE);
@@ -804,7 +951,7 @@ void teach_build(void)
         break;
     case AIM:
         screen_arrow(W_DONE);
-        line(screen_busy() == JOB_SEND ? "Sending..." : name, TEXT);
+        line(screen_busy() == JOB_SEND ? "Sending..." : test, TEXT);
         words("Aim the top edge\nat the device", &kui_font_title, TEXT, 251, t.failed ? 112 : 130, 420);
         if (t.failed) words("Not sent. Try again", &kui_font_button, YELLOW, 251, 172, 360);
         word_button(W_SEND, LOOK_BLUE, "Send test", 101, 200, 300, 92);
@@ -812,7 +959,7 @@ void teach_build(void)
         break;
     case ASK:
         screen_arrow(W_DONE);
-        line(screen_busy() == JOB_SEND ? "Sending..." : name, TEXT);
+        line(screen_busy() == JOB_SEND ? "Sending..." : test, TEXT);
         words("Did it react?", &kui_font_title, TEXT, 251, t.remote->sends > 1 || t.failed ? 100 : 114, 420);
         if (t.failed) words("Not sent. Try again", &kui_font_button, YELLOW, 251, 140, 360);
         else if (t.remote->sends > 1) words("Sent 3 times now", &kui_font_button, MUTED, 251, 140, 360);
@@ -824,7 +971,7 @@ void teach_build(void)
         break;
     case OFFER:
         screen_arrow(W_DONE);
-        line(name, TEXT);
+        line(test, TEXT);
         words("Still no reaction", &kui_font_title, TEXT, 251, 126, 420);
         word_button(W_RELEARN, LOOK_BLUE, "Learn it again", 101, 200, 300, 92);
         word_button(W_LATER, LOOK_RED, "Not now", 101, 300, 300, 88);

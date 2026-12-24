@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-idf_component_register(SRCS "app_main.c" "ui.c" "teach.c" "faces.c" "ir_signal.c" "remote.c" "store.c"
+idf_component_register(SRCS "app_main.c" "ui.c" "teach.c" "faces.c" "typing.c" "edit.c" "ir_signal.c" "remote.c" "store.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES kode kode_sys kdrv kscreen klog dot_keyboard)
 # idf.py -DREMOTE_DOT_PREVIEW=1 -B build-preview build: sample remotes, nothing sent or stored.
