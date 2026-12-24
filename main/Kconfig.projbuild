@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+menu "Remote Dot"
+
+    config REMOTE_DOT_STATS
+        bool "Log stack headroom and the longest step once a minute"
+        default n
+        help
+            For measuring on the Dot: the least free stack of the app's Active Object and of the worker,
+            and the longest step in ms. Leave it off in a release.
+
+endmenu

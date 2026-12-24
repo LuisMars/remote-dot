@@ -13,6 +13,7 @@
 #include "kdrv_radio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/task.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,43 +149,6 @@ void feel(Feel what)
 
 // ---- the worker ----
 
-// Made by idf.py -DREMOTE_DOT_PREVIEW=1: sample remotes, and nothing is sent or stored.
-#if REMOTE_DOT_PREVIEW
-static void add_sample(Library *lib, Kind kind, const Signal *signal)
-{
-    Remote *r = calloc(1, sizeof *r);
-    if (!r) return;
-    r->kind = kind;
-    r->order = (uint32_t)lib->count;
-    r->sends = 1;
-    snprintf(r->file, sizeof r->file, "%08x", (unsigned)lib->count);
-    snprintf(r->name, sizeof r->name, "%s", LAYOUTS[kind].name);
-    for (int i = 0; i < LAYOUTS[kind].count; i++) remote_set(r, LAYOUTS[kind].slots[i].id, signal, 1);
-    if (kind == TV) {
-        remote_set(r, "x:Netflix", signal, 1);
-        remote_set(r, "x:Subtitles", signal, 1);
-    }
-    lib->items[lib->count++] = r;
-}
-
-static bool preview(const Job *job, Answer *a)
-{
-    if (job->kind == JOB_LISTEN) return false;
-    if (job->kind == JOB_LOAD) {
-        static Signal s = {.n = 67, .us = {9000, 4500}};
-        for (int i = 2; i < s.n; i++) s.us[i] = i % 4 == 3 ? 1690 : 560;
-        for (Kind k = TV; k <= LIGHTS; k++) add_sample(job->library, k, &s);
-    } else if (job->kind == JOB_SEND) {
-        uint32_t ms = signal_length_us(job->signal) / 1000 + 1 + SEND_GAP_MS;
-        kode_delay((job->sends - 1) * ms + (ms > REPEAT_MS ? ms : REPEAT_MS));
-    }
-    a->ok = a->store.ok = true;
-    return true;
-}
-#else
-#define preview(job, answer) false
-#endif
-
 static bool send(const Signal *signal, int sends)
 {
     static uint16_t us[SIGNAL_MAX];
@@ -249,7 +213,6 @@ static void work(const Job *job, Answer *a)
 {
     memset(a, 0, sizeof *a);
     a->kind = job->kind;
-    if (preview(job, a)) return;
     switch (job->kind) {
     case JOB_LOAD:
         a->store = store_load(job->library);
@@ -315,8 +278,6 @@ static QEvtPtr events[4 * KQP_AO_QUEUE_LEN];
 _Static_assert(Q_DIM(events) >= KQP_SMALL_POOL_COUNT + 16, "the queue can be overrun by a long step");
 static StackType_t stack[STACK_BYTES / sizeof(StackType_t)];
 
-// Held sideways, the infrared edge at the top. CONFIG_KSCREEN_ROTATE_PAD turns the pad with it. The app
-// is laid out for that, so it does not start until the screen has turned.
 // ---- saving the screen ----
 
 // rest.c decides; here is what it does it with. The app runs on with the panel off.
@@ -411,6 +372,8 @@ static void nfc_step(App *me)
 }
 #endif
 
+// Held sideways, the infrared edge at the top. CONFIG_KSCREEN_ROTATE_PAD turns the pad with it. The app
+// is laid out for that, so it does not start until the screen has turned.
 static void turn(App *me)
 {
     if (kscreen_set_rotation(&me->screen, LV_DISPLAY_ROTATION_270) != KODE_OK) {
@@ -422,8 +385,30 @@ static void turn(App *me)
     ui_start();
 }
 
+#if CONFIG_REMOTE_DOT_STATS
+#define STATS_MS 60000
+
+static struct { TaskHandle_t worker; uint32_t longest_ms, told_ms; } stats;
+
+// After every step of the Active Object: once a minute, the least stack it and the worker have had free, in
+// bytes, and the longest step so far.
+static void stats_step(uint32_t began_ms)
+{
+    uint32_t now = lv_tick_get();
+    if (now - began_ms > stats.longest_ms) stats.longest_ms = now - began_ms;
+    if (now - stats.told_ms < STATS_MS) return;
+    stats.told_ms = now;
+    KLOG_I(TAG, "stats: stack free %u app, %u worker; longest step %u ms",
+           (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)uxTaskGetStackHighWaterMark(stats.worker),
+           (unsigned)stats.longest_ms);
+}
+#endif
+
 static QState running(App *me, const QEvt *e)
 {
+#if CONFIG_REMOTE_DOT_STATS
+    uint32_t began = lv_tick_get();
+#endif
     switch (e->sig) {
     case Q_ENTRY_SIG:
         lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(skin->bg), 0);
@@ -481,6 +466,9 @@ static QState running(App *me, const QEvt *e)
     }
     default: return Q_SUPER(&QHsm_top);
     }
+#if CONFIG_REMOTE_DOT_STATS
+    stats_step(began);
+#endif
     return Q_HANDLED();
 }
 
@@ -512,6 +500,9 @@ void app_main(void)
     jobs = xQueueCreate(1, sizeof(Job));
     answers = xQueueCreate(1, sizeof(Answer));
     configASSERT(jobs && answers);
+#if CONFIG_REMOTE_DOT_STATS
+    stats.worker = xTaskGetCurrentTaskHandle();
+#endif
     // before anything is drawn, so that it does not flash in another skin; nothing kept is the first
     skin_use(atoi(kode_setting_get("skin")));
     QActive_ctor(&app.super, Q_STATE_CAST(&initial));

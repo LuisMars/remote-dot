@@ -7,7 +7,7 @@
 
 #include "ir_signal.h"
 
-typedef enum { TV, SOUNDBAR, FAN, LIGHTS, OTHER, KIND_COUNT } Kind;   // AC is added in Task 9
+typedef enum { TV, SOUNDBAR, FAN, LIGHTS, OTHER, KIND_COUNT } Kind;
 
 #define REMOTES_MAX 16
 #define BUTTONS_MAX 48

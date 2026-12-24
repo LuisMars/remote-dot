@@ -7,7 +7,3 @@ if(REMOTE_DOT_NFC)
 else()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE REMOTE_DOT_NFC=0)
 endif()
-# idf.py -DREMOTE_DOT_PREVIEW=1 -B build-preview build: sample remotes, nothing sent or stored.
-if(REMOTE_DOT_PREVIEW)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE REMOTE_DOT_PREVIEW=1)
-endif()
