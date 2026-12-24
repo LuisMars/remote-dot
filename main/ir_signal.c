@@ -9,6 +9,8 @@
 #define QUIET_MS 300
 #define MIN_DURATIONS 11   // 6 symbols without the trailing space
 #define MISREAD_PERCENT 10
+#define PART_US 6000        // a longer space separates the copies in one capture
+#define NEC_DURATIONS 67    // header, 32 bits, stop mark
 
 bool signal_set(Signal *out, const uint16_t *us, uint32_t n)
 {
@@ -26,16 +28,58 @@ uint32_t signal_length_us(const Signal *s)
     return total;
 }
 
+static bool near(int a, int b)
+{
+    int longer = a > b ? a : b;
+    int allowed = longer * MATCH_PERCENT / 100;
+    if (allowed < MATCH_US) allowed = MATCH_US;
+    return abs(a - b) <= allowed;
+}
+
+static bool all_near(const uint16_t *a, const uint16_t *b, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (!near(a[i], b[i])) return false;
+    return true;
+}
+
 bool signal_match(const Signal *a, const Signal *b)
 {
-    if (a->n != b->n) return false;
-    for (int i = 0; i < a->n; i++) {
-        int longer = a->us[i] > b->us[i] ? a->us[i] : b->us[i];
-        int allowed = longer * MATCH_PERCENT / 100;
-        if (allowed < MATCH_US) allowed = MATCH_US;
-        if (abs(a->us[i] - b->us[i]) > allowed) return false;
+    return a->n == b->n && all_near(a->us, b->us, a->n);
+}
+
+// Two or more copies of one code, split at long spaces.
+static bool repeats(const Signal *s)
+{
+    int first = 0, parts = 0;
+    for (int start = 0; start < s->n; parts++) {
+        int end = start + 1;   // spaces are at odd indexes
+        while (end < s->n && s->us[end] <= PART_US) end += 2;
+        int length = (end < s->n ? end : s->n) - start;
+        if (parts == 0) first = length;
+        if (length < MIN_DURATIONS || length != first || !all_near(s->us, s->us + start, length)) return false;
+        start = end + 1;
     }
-    return true;
+    return parts >= 2;
+}
+
+// A whole NEC frame whose fourth byte is the inverse of the third.
+static bool nec_checked(const Signal *s)
+{
+    if (s->n != NEC_DURATIONS || !near(s->us[0], 9000) || !near(s->us[1], 4500) || !near(s->us[66], 560))
+        return false;
+    uint32_t bits = 0;
+    for (int i = 0; i < 32; i++) {
+        uint16_t mark = s->us[2 + 2 * i], space = s->us[3 + 2 * i];
+        if (!near(mark, 560) || (!near(space, 560) && !near(space, 1690))) return false;
+        bits |= (uint32_t)near(space, 1690) << i;
+    }
+    return (uint8_t)(bits >> 16 ^ bits >> 24) == 0xFF;
+}
+
+bool signal_self_checked(const Signal *s)
+{
+    return repeats(s) || nec_checked(s);
 }
 
 void learner_start(Learner *l, bool single)
@@ -74,7 +118,8 @@ LearnState learner_feed(Learner *l, const uint16_t *us, uint32_t n, uint32_t now
     if (l->count < 2) {
         bool matched = l->count == 1 && signal_match(&s, &l->heard[0]);
         if (!matched) l->heard[l->count++] = s;
-        if (matched || l->single) return l->state = LEARN_SAVED;
+        bool proven = l->count == 1 && !matched && signal_self_checked(&s);   // first press only
+        if (matched || l->single || proven) return l->state = LEARN_SAVED;
         return l->state = l->count == 1 ? LEARN_AGAIN : LEARN_THIRD;
     }
     for (int i = 0; i < 2; i++) {

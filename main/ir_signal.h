@@ -11,6 +11,8 @@ typedef struct { uint16_t n; uint16_t us[SIGNAL_MAX]; } Signal;   // mark first,
 bool signal_set(Signal *out, const uint16_t *us, uint32_t n);     // drops a trailing space; false if n is 0 or > 512
 uint32_t signal_length_us(const Signal *s);
 bool signal_match(const Signal *a, const Signal *b);
+// True when one capture proves itself: it repeats the same code, or it is a valid NEC frame.
+bool signal_self_checked(const Signal *s);
 
 typedef enum { LEARN_FIRST, LEARN_AGAIN, LEARN_THIRD, LEARN_SAVED, LEARN_UNCLEAR, LEARN_TOO_LONG } LearnState;
 typedef struct { LearnState state; bool single, seen; int count; Signal heard[2]; uint32_t last_ms; } Learner;

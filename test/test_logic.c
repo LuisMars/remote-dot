@@ -19,16 +19,47 @@ void fake_real(const char *path, char *out, size_t cap);
 
 #define feed(X, t) learner_feed(&l, (X).us, (X).n, (t))
 
-// Leader, address, command and its inverse, stop mark: 67 durations.
-static Signal nec(uint8_t cmd)
+// Leader, 32 bits least significant first, stop mark: 67 durations.
+static Signal pulses(uint32_t bits)
 {
     Signal s = {67, {9000, 4500}};
-    uint32_t bits = 0x00FFu | (uint32_t)cmd << 16 | (uint32_t)(uint8_t)~cmd << 24;
     for (int i = 0; i < 32; i++) {
         s.us[2 + 2 * i] = 560;
         s.us[3 + 2 * i] = (bits >> i & 1) ? 1690 : 560;
     }
     s.us[66] = 560;
+    return s;
+}
+
+// Address, command and its inverse: checks itself.
+static Signal nec(uint8_t cmd)
+{
+    return pulses(0x00FFu | (uint32_t)cmd << 16 | (uint32_t)(uint8_t)~cmd << 24);
+}
+
+// The same with one bit of the inverse wrong, so one press proves nothing.
+static Signal unchecked(uint8_t cmd)
+{
+    Signal s = nec(cmd);
+    s.us[65] = s.us[65] == 560 ? 1690 : 560;
+    return s;
+}
+
+// One press of a real TV remote's OK button: parts of header, 24 bits and stop mark, 8494 us apart.
+static Signal tv_ok(int parts)
+{
+    Signal s = {0};
+    for (int p = 0; p < parts; p++) {
+        int jitter = p * 29 % 31 - 15;   // copies differ by up to about 30 us
+        if (p) s.us[s.n++] = 8494 + p * 3;
+        s.us[s.n++] = 4011 + jitter;
+        s.us[s.n++] = 4026 - jitter;
+        for (int bit = 23; bit >= 0; bit--) {
+            s.us[s.n++] = 515 + jitter;
+            s.us[s.n++] = ((0xFF400Bu >> bit & 1) ? 1989 : 992) - jitter;
+        }
+        s.us[s.n++] = 515 + jitter;
+    }
     return s;
 }
 
@@ -63,10 +94,91 @@ static void test_signals(void)
     assert(!signal_set(&s, over, SIGNAL_MAX + 1));
 }
 
+// One press saves only a signal that proves itself.
+static void expect_first(const Signal *s, bool checked)
+{
+    Learner l;
+    assert(signal_self_checked(s) == checked);
+    learner_start(&l, false);
+    assert(learner_feed(&l, s->us, s->n, 0) == (checked ? LEARN_SAVED : LEARN_AGAIN));
+    assert(l.count == 1);
+}
+
+static void test_self_checked(void)
+{
+    // three identical copies, and two
+    Signal tv = tv_ok(3), two = tv_ok(2), one = tv_ok(1);
+    assert(tv.n == 3 * 51 + 2);
+    expect_first(&tv, true);
+    expect_first(&two, true);
+    expect_first(&one, false);
+
+    // one bit of the second copy differs
+    Signal s = tv;
+    s.us[52 + 3] = 992;   // the first bit of 0xFF400B is a 1
+    expect_first(&s, false);
+    // the second copy is cut short
+    s = tv;
+    memmove(&s.us[52 + 21], &s.us[103], (tv.n - 103) * sizeof s.us[0]);
+    s.n -= 103 - (52 + 21);
+    expect_first(&s, false);
+    // the last copy is cut short
+    s = tv;
+    s.n -= 2;
+    expect_first(&s, false);
+    // equal parts need 11 durations each
+    Signal small = {19, {500,500,500,500,500,500,500,500,500,8000,500,500,500,500,500,500,500,500,500}};
+    expect_first(&small, false);
+    small = (Signal){23, {500,500,500,500,500,500,500,500,500,500,500,8000,500,500,500,500,500,500,500,500,500,500,500}};
+    expect_first(&small, true);
+    small.us[11] = 6000;   // not over 6000, so one part
+    expect_first(&small, false);
+
+    // NEC: command and inverse agree
+    Signal good = nec(0x10), bad = unchecked(0x10);
+    expect_first(&good, true);
+    expect_first(&bad, false);
+    good = nec(0xA5);
+    for (int i = 0; i < good.n; i++) good.us[i] += i % 2 ? -60 : 60;
+    expect_first(&good, true);
+    for (int i = 0; i < 67; i++) {   // every duration has to fit
+        s = nec(0x10);
+        s.us[i] = 3000;
+        assert(!signal_self_checked(&s));
+    }
+    s = nec(0x10);
+    s.n = 65;
+    expect_first(&s, false);
+    // a repeat frame in the same capture makes two unequal parts
+    s = nec(0x10);
+    memcpy(&s.us[67], (uint16_t[]){40000, 9000, 2250, 560}, 4 * sizeof s.us[0]);
+    s.n = 71;
+    expect_first(&s, false);
+
+    // safe at the edges
+    assert(!signal_self_checked(&(Signal){0, {0}}));
+    assert(!signal_self_checked(&(Signal){1, {560}}));
+    for (int value = 560; value <= 9000; value += 8440) {
+        s.n = SIGNAL_MAX;
+        for (int i = 0; i < SIGNAL_MAX; i++) s.us[i] = value;
+        assert(!signal_self_checked(&s));
+    }
+
+    // the first press after an unclear signal counts too; later presses keep their rules
+    Learner l;
+    Signal A = unchecked(0x10), B = toggled(A), C = unchecked(0x5A);
+    learner_start(&l, false);
+    assert(feed(A, 0) == LEARN_AGAIN && feed(tv, 1000) == LEARN_THIRD && l.count == 2);
+    assert(feed(C, 2000) == LEARN_UNCLEAR);
+    assert(feed(tv, 3000) == LEARN_SAVED && l.count == 1 && signal_match(&l.heard[0], &tv));
+    learner_start(&l, false);
+    assert(feed(A, 0) == LEARN_AGAIN && feed(B, 1000) == LEARN_THIRD && feed(tv, 2000) == LEARN_UNCLEAR);
+}
+
 static void test_learning(void)
 {
     Learner l;
-    Signal A = nec(0x10), B = toggled(A), C = nec(0x5A);
+    Signal A = unchecked(0x10), B = toggled(A), C = unchecked(0x5A);
     Signal CUT = A;
     CUT.n = 41;
     assert(!signal_match(&A, &B) && !signal_match(&A, &C) && !signal_match(&B, &C));
@@ -1095,6 +1207,7 @@ static void test_store_failures(void)
 
 int main(void)
 {
+    test_self_checked();
     test_signals();
     test_learning();
     test_files();
