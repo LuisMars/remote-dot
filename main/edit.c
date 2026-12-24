@@ -182,13 +182,6 @@ static void fill_mix(Remote *r)
 
 // ---- changes ----
 
-static int find_button(const char *id)
-{
-    for (int i = 0; i < e.remote->count; i++)
-        if (is(e.remote->buttons[i].id, id)) return i;
-    return -1;
-}
-
 // Makes the change in memory, if it can be undone, and submits its job; only once no other job is out.
 static void run(void)
 {
@@ -211,7 +204,7 @@ static void run(void)
     case OP_SENDS: r->sends = r->sends == 1 ? 3 : 1; break;
     case OP_FLIP: r->flip_mute = !r->flip_mute; break;
     case OP_DELETE_BUTTON:
-        e.at = find_button(e.id);
+        e.at = remote_index(e.remote, e.id);
         e.removed = r->buttons[e.at];
         remote_remove(r, e.id);
         break;
@@ -470,14 +463,6 @@ void edit_answer(const Answer *a)
 
 // ---- names ----
 
-static bool remote_name_used(const char *name)
-{
-    const Library *lib = screen_library();
-    for (int i = 0; i < lib->count; i++)
-        if (lib->items[i] != e.remote && !strcasecmp(lib->items[i]->name, name)) return true;
-    return false;
-}
-
 static void named_ok(void)
 {
     const char *name = typing_text();
@@ -485,7 +470,7 @@ static void named_ok(void)
     const char *own = e.state == RENAME_BUTTON ? e.id : "";
     if (!*name) {
         typing_error("Enter a name");
-    } else if (for_remote ? remote_name_used(name) : remote_name_taken(e.remote, name, own)) {
+    } else if (for_remote ? screen_has_name(name, e.remote) : remote_name_taken(e.remote, name, own)) {
         typing_error("That name is used");
     } else if (e.state == NAME_REMOTE && e.mix) {
         snprintf(e.remote->name, sizeof e.remote->name, "%s", name);
@@ -761,7 +746,7 @@ static int listing(int out[BUTTONS_MAX])
     const Layout *layout = &LAYOUTS[e.remote->kind];
     int n = 0;
     for (int i = 0; e.state == PICK && i < layout->count; i++) {
-        int at = find_button(layout->slots[i].id);
+        int at = remote_index(e.remote, layout->slots[i].id);
         if (at >= 0) out[n++] = at;
     }
     for (int i = 0; i < e.remote->count; i++)
@@ -1080,7 +1065,7 @@ static void how_screen(void)
 static void move_screen(void)
 {
     title("Tap its new place");
-    int order[BUTTONS_MAX], n = 0, moved = find_button(e.id);
+    int order[BUTTONS_MAX], n = 0, moved = remote_index(e.remote, e.id);
     for (int i = 0; i < e.remote->count; i++)
         if (is_named(e.remote->buttons[i].id) && i != moved) order[n++] = i;
     memmove(&order[e.place + 1], &order[e.place], (size_t)(n - e.place) * sizeof order[0]);

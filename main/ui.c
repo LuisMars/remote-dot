@@ -235,13 +235,6 @@ static int page_count(const Remote *r) { return main_pages(r) + named(r); }
 
 static bool is_grid(void) { return named(current()) && ui.page == main_pages(current()); }
 
-static int find_button(const Remote *r, const char *id)
-{
-    for (int i = 0; i < r->count; i++)
-        if (is(r->buttons[i].id, id)) return i;
-    return -1;
-}
-
 // Volume, playback and power are what a hand goes to; these step back.
 static bool used_less(const char *id) { return is(id, "input") || is(id, "menu") || is(id, "pause") || is(id, "timer"); }
 
@@ -260,7 +253,7 @@ static void learned_page(const Remote *r)
         bool up, half = rocker(id, &up) != NULL;
         Look look = blue && is(blue, id) ? LOOK_BLUE : red && is(red, id) ? LOOK_RED
                   : half ? LOOK_SOLID : used_less(id) ? LOOK_QUIET : LOOK_KEY;
-        int b = find_button(r, id);
+        int b = remote_index(r, id);
         lv_obj_t *o = button(lv_screen_active(), DO_SEND, b, look, p[i].x, p[i].y, p[i].w, p[i].h);
         ui.items[ui.count - 1].repeats = slot->repeats;
         ui.items[ui.count - 1].id = slot->id;
@@ -935,7 +928,7 @@ static void page_key(Key key)
         if (key == K_BACK) feel(FEEL_PRESS), open_home();
         return;
     }
-    Item item = {.action = DO_SEND, .arg = find_button(r, id)};
+    Item item = {.action = DO_SEND, .arg = remote_index(r, id)};
     for (int i = 0; i < LAYOUTS[r->kind].count; i++)
         if (is(LAYOUTS[r->kind].slots[i].id, id)) item.repeats = LAYOUTS[r->kind].slots[i].repeats;
     for (int i = 0; i < ui.count; i++)
@@ -1006,7 +999,7 @@ void ui_tag(const char *tag)
 // ---- face down ----
 
 // Whether r's Mute may be sent by turning the Dot; where it is among r's buttons, or -1.
-static int flip_button(const Remote *r) { return r->flip_mute ? find_button(r, "mute") : -1; }
+static int flip_button(const Remote *r) { return r->flip_mute ? remote_index(r, "mute") : -1; }
 
 static void send_mute(Remote *r, int at)
 {

@@ -332,11 +332,11 @@ void teach_learn(Remote *r, int index)
     screen_changed();
 }
 
-static bool taken(const char *name)
+bool screen_has_name(const char *name, const Remote *except)
 {
     const Library *lib = screen_library();
     for (int i = 0; i < lib->count; i++)
-        if (!strcasecmp(lib->items[i]->name, name)) return true;
+        if (lib->items[i] != except && !strcasecmp(lib->items[i]->name, name)) return true;
     return false;
 }
 
@@ -357,7 +357,7 @@ static void create(Kind kind, bool mix)
         return;
     }
     snprintf(r->name, sizeof r->name, "%s", LAYOUTS[kind].name);
-    for (int i = 2; taken(r->name); i++) snprintf(r->name, sizeof r->name, "%s %d", LAYOUTS[kind].name, i);
+    for (int i = 2; screen_has_name(r->name, NULL); i++) snprintf(r->name, sizeof r->name, "%s %d", LAYOUTS[kind].name, i);
     walk_from_start(r, true, 0);
 }
 
@@ -970,21 +970,14 @@ static void slot_button(int step)
     if (is_lit) t.wave = wave;
 }
 
-static int width_of(const char *s, const lv_font_t *font)
-{
-    lv_point_t size;
-    lv_text_get_size(&size, s, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    return size.x;
-}
-
 // Whether the other button's name is too long to follow "Same as" in the bar, even closed up.
 static bool same_is_long(void)
 {
     if (!t.same) return false;
-    if (t.narrow) return width_of(t.same, &kui_font_button) > NARROW_W;   // a line of its own, under "Same as"
+    if (t.narrow) return text_width(t.same, &kui_font_button) > NARROW_W;   // a line of its own, under "Same as"
     char out[48];
     snprintf(out, sizeof out, "Same as %s", t.same);
-    return width_of(out, &kui_font_button) - (int)strlen(out) > PROMPT_W;
+    return text_width(out, &kui_font_button) - (int)strlen(out) > PROMPT_W;
 }
 
 // "Press Netflix", or what to say instead when a typed name is too long for the bar. Beside "Copy", the
@@ -992,8 +985,8 @@ static bool same_is_long(void)
 static const char *about(char *out, size_t cap, const char *verb, const char *otherwise)
 {
     snprintf(out, cap, "%s %s", verb, t.walk[t.lit].slot->label);
-    if (t.narrow && width_of(out, &kui_font_button) > NARROW_W) out[strlen(verb)] = '\n';
-    return t.single && width_of(out, &kui_font_button) > PROMPT_W ? otherwise : out;
+    if (t.narrow && text_width(out, &kui_font_button) > NARROW_W) out[strlen(verb)] = '\n';
+    return t.single && text_width(out, &kui_font_button) > PROMPT_W ? otherwise : out;
 }
 
 static const char *prompt(char *out, size_t cap, uint32_t *colour)
@@ -1016,7 +1009,7 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
         *colour = skin->accent;
         if (same_is_long()) return t.single ? "Same as another" : "Same as a named one";
         snprintf(out, cap, "Same as %s", t.same);
-        if (t.narrow && width_of(out, &kui_font_button) > NARROW_W) out[strlen("Same as")] = '\n';
+        if (t.narrow && text_width(out, &kui_font_button) > NARROW_W) out[strlen("Same as")] = '\n';
         return out;
     }
     switch (t.learner.state) {

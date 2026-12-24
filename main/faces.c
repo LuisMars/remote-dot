@@ -53,6 +53,13 @@ lv_obj_t *text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width
     return o;
 }
 
+int text_width(const char *s, const lv_font_t *font)
+{
+    lv_point_t size;
+    lv_text_get_size(&size, s, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return size.x;
+}
+
 int name_text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width, int lines, lv_obj_t **out)
 {
     lv_point_t size;

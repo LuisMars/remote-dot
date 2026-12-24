@@ -21,6 +21,8 @@ void screen_changed(void);          // draws it again at the next tick, or at on
 void screen_submit(Job job);
 int screen_busy(void);              // the JobKind outstanding, or -1
 Library *screen_library(void);
+// Whether a remote of the library other than except has the name, in either case.
+bool screen_has_name(const char *name, const Remote *except);
 void screen_home(void);
 void screen_open(int remote);
 void screen_named(int remote, const char *id);   // its named buttons, id selected; NULL: the one that adds

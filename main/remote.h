@@ -47,6 +47,11 @@ int layout_place_all(const Remote *r, int page, Placed out[PLACED_MAX]);
 const char *layout_key(const Remote *r, Key key);                    // the button id a physical key sends, or NULL
 
 Button *remote_button(Remote *r, const char *id);                    // NULL when not learned
+static inline int remote_index(const Remote *r, const char *id)     // its place among r's buttons, or -1
+{
+    const Button *b = remote_button((Remote *)r, id);
+    return b ? (int)(b - r->buttons) : -1;
+}
 // Adds or replaces. false when full, or when id is too long or count is not 1 or 2.
 bool remote_set(Remote *r, const char *id, const Signal *s, int count);
 bool remote_remove(Remote *r, const char *id);

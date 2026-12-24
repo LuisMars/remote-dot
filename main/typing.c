@@ -94,13 +94,6 @@ static lv_obj_t *bar(lv_obj_t *parent, uint32_t colour, int x, int y, int w, int
     return o;
 }
 
-static int width_of(const char *s)
-{
-    lv_point_t size;
-    lv_text_get_size(&size, s, &kui_font_button, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    return size.x;
-}
-
 static void show_field(bool pending)
 {
     lv_obj_clean(k.field);
@@ -110,7 +103,7 @@ static void show_field(bool pending)
     const char *s = k.error ? k.error : *k.value ? k.value : k.hint;
     // the end of a long name is what is being typed
     snprintf(shown, sizeof shown, "%s", s);
-    for (int cut = 1; width_of(shown) > ROOM && s[cut]; cut++) snprintf(shown, sizeof shown, "..%s", s + cut);
+    for (int cut = 1; text_width(shown, &kui_font_button) > ROOM && s[cut]; cut++) snprintf(shown, sizeof shown, "..%s", s + cut);
     uint32_t colour = k.error ? skin->bg : *k.value ? skin->text : skin->muted;
     // a letter that is still cycling is underlined, in the colour of the cursor it stands for
     char last[2] = {0};
@@ -118,7 +111,7 @@ static void show_field(bool pending)
         last[0] = shown[strlen(shown) - 1];
         shown[strlen(shown) - 1] = 0;
     }
-    int head = *shown ? width_of(shown) : 0, tail = *last ? width_of(last) : 0;
+    int head = *shown ? text_width(shown, &kui_font_button) : 0, tail = *last ? text_width(last, &kui_font_button) : 0;
     int x = (FIELD_W - head - tail) / 2;
     if (head) {
         lv_obj_t *label = text(k.field, shown, &kui_font_button, head);
