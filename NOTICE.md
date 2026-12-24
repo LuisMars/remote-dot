@@ -4,7 +4,7 @@ Remote Dot is distributed under [GPL-3.0-or-later](LICENSE), with the additional
 
 The build fetches the [Kode SDK](https://github.com/kodediy/kode-sdk/blob/v0.1.5/NOTICE.md) separately. Its component licences include GPL-3.0-or-later, the SIL Open Font License for the UI fonts and separate terms for STMicroelectronics code. Consult the SDK notice and individual dependency licences before distributing a compiled image.
 
-Text entry uses [Dot Keyboard](https://github.com/LuisMars/dot-keyboard), distributed under GPL-3.0-only. A compiled image that contains it is therefore distributed under GPL version 3.
+Text entry uses [Dot Keyboard](https://github.com/LuisMars/dot-keyboard), distributed under GPL-3.0-only. A compiled image that contains it is therefore distributed under GPL version 3. The copy in `components/dot_keyboard` carries the same additional permission as this app, in [its own notice](components/dot_keyboard/NOTICE.md).
 
 ## Phosphor Icons
 
