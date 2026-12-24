@@ -57,19 +57,21 @@ typedef struct {
 #define BLUE  0, 60, 255
 #define GREEN 0, 255, 60
 #define AMBER 255, 90, 0
-#define CLICK {12}, 1, 48
-#define SUCCESS {20, 60, 40}, 3, 48
+// Very light: one short touch for almost everything. Raise GENTLE if it cannot be felt.
+#define GENTLE 18
+#define TOUCH_1 {6}, 1, GENTLE
+#define TOUCH_2 {8, 70, 8}, 3, GENTLE + 8
 
 static const Cue CUES[] = {
-    [FEEL_PRESS]   = {{6}, 1, 32},
-    [FEEL_SENT]    = {CLICK, {0}, BLUE, 150},
-    [FEEL_FAILED]  = {{60, 60, 60, 60, 120}, 5, 64, {988, 784}, AMBER, 2500},
+    [FEEL_PRESS]   = {TOUCH_1},
+    [FEEL_SENT]    = {{0}, 0, 0, {0}, BLUE, 150},   // the press has ticked already
+    [FEEL_FAILED]  = {TOUCH_2, {988, 784}, AMBER, 2500},
     [FEEL_WAITING] = {{0}, 0, 0, {0}, BLUE, 0},
-    [FEEL_HEARD]   = {CLICK, {1047, 1568}, GREEN, 600},
-    [FEEL_AGAIN]   = {CLICK, {1047}, BLUE, 0},
-    [FEEL_LEARNED] = {SUCCESS, {1047, 1319, 1568}, GREEN, 800},
-    [FEEL_UNCLEAR] = {{40, 80, 40, 80, 40}, 5, 56, {784}, AMBER, 1500},
-    [FEEL_DONE]    = {SUCCESS, {1047, 1319, 1047, 1568}, GREEN, 1200},
+    [FEEL_HEARD]   = {TOUCH_1, {1047, 1568}, GREEN, 600},
+    [FEEL_AGAIN]   = {TOUCH_1, {1047}, BLUE, 0},
+    [FEEL_LEARNED] = {TOUCH_1, {1047, 1319, 1568}, GREEN, 800},
+    [FEEL_UNCLEAR] = {TOUCH_2, {784}, AMBER, 1500},
+    [FEEL_DONE]    = {TOUCH_1, {1047, 1319, 1047, 1568}, GREEN, 1200},
 };
 
 static struct {
