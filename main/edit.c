@@ -55,7 +55,8 @@ static struct {
     char tag[TAG_MAX];           // the one being linked
     char unlinked[TAGS_MAX][TAG_MAX];
     Remote *owner;               // had the tag before, and is saved after the new one
-    bool moving;                 // that second save is the one out
+    bool moving;                 // the save out is one that takes the tag from another remote
+    bool already, moved;         // the tag was this remote's before; or came from another, named in said
     bool offered, linked;        // asked about a new tag; and whether it got linked
     State under;                 // what the question is over, with its remote
     Remote *under_remote;
@@ -267,40 +268,56 @@ static void link_result(const char *says, const char *note, bool linked)
     result(says, note);
 }
 
-// Links e.tag to e.remote, if that can be done.
-static void link_tag(void)
+// Another remote with the tag, or NULL.
+static Remote *other_owner(void)
 {
     const Library *lib = screen_library();
+    for (int i = 0; i < lib->count; i++)
+        if (lib->items[i] != e.remote && remote_linked(lib->items[i], e.tag)) return lib->items[i];
+    return NULL;
+}
+
+// Links e.tag to e.remote, if that can be done, and takes it from every other remote.
+static void link_tag(void)
+{
     int used = 0;
     for (int i = 0; i < TAGS_MAX; i++) used += *e.remote->tags[i] != 0;
+    bool already = remote_linked(e.remote, e.tag);
     if (!tag_valid(e.tag)) link_result("This tag cannot be linked", "Phones and bank cards change their ID.", false);
-    else if (remote_linked(e.remote, e.tag)) link_result("Already linked", "This tag opens it already.", false);
-    else if (used == TAGS_MAX) link_result("4 tags is the limit", "Unlink tags to link another.", false);
+    else if (!already && used == TAGS_MAX) link_result("4 tags is the limit", "Unlink tags to link another.", false);
     else {
-        e.owner = NULL;
-        for (int i = 0; i < lib->count; i++)
-            if (lib->items[i] != e.remote && remote_linked(lib->items[i], e.tag)) e.owner = lib->items[i];
-        e.moving = false;
-        change(OP_LINK);
+        e.owner = other_owner();
+        e.already = already;
+        e.moved = !already && e.owner;
+        if (e.moved) snprintf(e.said, sizeof e.said, "Tag moved from %s", e.owner->name);
+        if (already && !e.owner) link_result("Already linked", "This tag opens it already.", false);
+        else {
+            e.moving = already;   // nothing to save here: only the others
+            change(OP_LINK);
+        }
     }
 }
 
+// One remote saved: the next that still has the tag, or what came of it.
 static void linked(void)
 {
-    if (e.owner && !e.moving) {   // saved where it is now; then where it was
+    Remote *next = other_owner();
+    if (next) {   // saved where it is now; then where it was
+        e.owner = next;
         e.moving = true;
         e.pending = true;
         run();
-        return;
-    }
-    if (!e.owner) link_result("Tag linked", NULL, true);
-    else {
-        snprintf(e.said, sizeof e.said, "Tag moved from %s", e.owner->name);
-        link_result(e.said, NULL, true);
-    }
+    } else if (e.already) link_result("Already linked", "This tag opens it already.", true);
+    else link_result(e.moved ? e.said : "Tag linked", NULL, true);
 }
 
-bool edit_protects(void) { return (e.state >= NAME_BUTTON && e.state <= RENAME_BUTTON) || e.state == CONFIRM; }
+Mood edit_mood(void)
+{
+    if (e.state == OFF || e.state == MENU || e.state == TAG_WAIT) return MOOD_ACTS;
+    if ((e.state >= NAME_BUTTON && e.state <= RENAME_BUTTON) || e.state == CONFIRM || e.state == TAG_OFFER)
+        return MOOD_NEVER;
+    return MOOD_LATER;
+}
 
 bool edit_awaits_tag(void) { return e.state == TAG_WAIT; }
 

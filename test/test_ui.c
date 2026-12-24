@@ -3758,15 +3758,11 @@ static void test_tag_opens(void)
     near(TAG_B);
     assert(on_fan() && !jobs);
 
-    // from Edit, its lists, a finished change and the skins
-    static const char *const rows[] = {NULL, "Named buttons", "Delete a button"};
-    for (int i = 0; i < 3; i++) {
-        boot_tagged();
-        open_edit("TV");
-        if (rows[i]) tap_row(rows[i]);
-        near(TAG_B);
-        assert(on_fan());
-    }
+    // from Edit's menu and the skins
+    boot_tagged();
+    open_edit("TV");
+    near(TAG_B);
+    assert(on_fan());
     boot_tagged();
     tap(PALETTE_X, ARROW_Y);
     near(TAG_B);
@@ -3870,17 +3866,16 @@ static void test_tag_offer(void)
     // Not now goes back to where it came from: by the arrow and by red too
     boot_tagged();
     open_edit("TV");
-    tap_row("Named buttons");
     near(TAG_C);
     go_home();
-    assert(says("Named buttons") && says("Netflix"));
+    assert(says("Edit TV") && says("Named buttons"));
     near("05:05:05:05");
     key(K_BACK);
-    assert(says("Netflix") && !says("New tag"));
+    assert(says("Edit TV") && !says("New tag"));
     near("06:06:06:06");
     near("07:07:07:07");   // one question at a time
     tap_text("Not now");
-    assert(says("Netflix"));
+    assert(says("Edit TV") && !says("New tag"));
 
     // linking it: saved, said, and the remote opens
     boot_tagged();
@@ -4064,6 +4059,192 @@ static void test_tag_unlink(void)
     assert(says("Edit TV") && !says("Unlink") && !*r->tags[0] && !*r->tags[1]);
 }
 
+// ---- Where a tag may act ----
+
+#define TAG_D "09:09:09:09"
+
+static void labels(lv_obj_t *from, char *out, size_t cap)
+{
+    if (lv_obj_is_hidden(from)) return;
+    if (lv_obj_check_type(from, &lv_label_class))
+        snprintf(out + strlen(out), cap - strlen(out), "%s|", lv_label_get_text(from));
+    for (uint32_t i = 0; i < lv_obj_get_child_count(from); i++) labels(lv_obj_get_child(from, (int32_t)i), out, cap);
+}
+
+static void open_tv(void) { tap_text("TV"); }
+static void open_more(void) { open_tv(); tap_text("More"); }
+static void open_skins(void) { tap(PALETTE_X, ARROW_Y); }
+static void open_menu(void) { open_edit("TV"); }
+static void open_waiting(void) { open_menu(); tap_row("Link a tag"); }
+static void open_named(void) { open_menu(); tap_row("Named buttons"); }
+static void open_one(void) { open_named(); tap_text("Netflix"); }
+static void open_pick(void) { open_menu(); tap_row("Delete a button"); }
+static void open_rename(void) { open_menu(); tap_row("Rename remote"); }
+static void open_rename_button(void) { open_one(); tap_text("Rename"); }
+static void open_button_name(void) { open_menu(); tap_row("Add button"); }
+static void ask_delete(void) { open_menu(); tap_row("Delete remote"); }
+static void ask_delete_button(void) { open_one(); tap_text("Delete"); }
+static void ask_unlink(void) { open_menu(); tap_row("Unlink tags"); }
+static void open_offer(void) { near(TAG_D); }
+static void busy_saving(void) { open_menu(); tap_row("Send each press"); }
+static void busy_deleting(void) { ask_delete(); tap_text("Delete"); }
+static void save_failed(void) { busy_saving(); done(false); }
+static void delete_failed(void) { busy_deleting(); done(false); }
+static void deleted(void) { busy_deleting(); done(true); }
+static void restore_result(void) { open_menu(); tap_row("Restore from SD"); restore_answer(true, false, NULL); }
+static void link_shown(void) { open_waiting(); near("0B:0B:0B:0B"); done(true); }
+static void queued_delete(void)   // behind Home's sync
+{
+    open_tv();
+    go_home();
+    open_menu();
+    tap_row("Delete remote");
+    tap_text("Delete");
+    assert(last.kind == JOB_SYNC && says("One moment"));
+}
+static void add_kind(void) { tap_text("Add\nremote"); }
+static void teach_walk(void) { open_menu(); tap_row("Teach buttons"); }
+static void teach_again(void) { open_one(); tap_text("Teach again"); }
+static void teach_pressed(void) { teach_walk(); press(3, false); }
+static void teach_save_out(void) { teach_again(); press(3, true); }
+static void teach_save_failed(void) { teach_save_out(); saved(false); }
+static void new_name(void) { add_kind(); tap_text("Other"); }
+
+typedef enum { ACTS, WAITS, NEVER } Mood;
+
+static const struct { const char *name; void (*reach)(void); Mood mood; } STATES[] = {
+    {"Home", NULL, ACTS},                 {"a remote", open_tv, ACTS},
+    {"More", open_more, ACTS},            {"skins", open_skins, ACTS},
+    {"Edit", open_menu, ACTS},            {"Link a tag", open_waiting, ACTS},
+    {"named list", open_named, WAITS},    {"one button", open_one, WAITS},
+    {"delete list", open_pick, WAITS},    {"rename", open_rename, NEVER},
+    {"rename button", open_rename_button, NEVER}, {"button name", open_button_name, NEVER},
+    {"delete remote?", ask_delete, NEVER},        {"delete button?", ask_delete_button, NEVER},
+    {"unlink?", ask_unlink, NEVER},       {"new tag?", open_offer, NEVER},
+    {"saving", busy_saving, WAITS},       {"deleting", busy_deleting, WAITS},
+    {"delete queued", queued_delete, WAITS},      {"save failed", save_failed, WAITS},
+    {"delete failed", delete_failed, WAITS},      {"deleted", deleted, WAITS},
+    {"restore result", restore_result, WAITS},    {"linked", link_shown, WAITS},
+    {"add: kind", add_kind, NEVER},       {"add: name", new_name, NEVER},
+    {"teaching", teach_walk, NEVER},      {"teaching one", teach_again, NEVER},
+    {"press again", teach_pressed, NEVER},        {"teach: saving", teach_save_out, NEVER},
+    {"teach: save failed", teach_save_failed, NEVER},
+};
+
+static void test_tag_states(void)
+{
+    static char before[4096], after[4096];
+    for (size_t i = 0; i < sizeof STATES / sizeof STATES[0]; i++) {
+        for (int unknown = 0; unknown < 2; unknown++) {
+            const char *tag = unknown ? TAG_C : TAG_B;
+            boot_tagged();
+            if (STATES[i].reach) STATES[i].reach();
+            *before = *after = 0;
+            labels(lv_screen_active(), before, sizeof before);
+            int had = jobs;
+            near(tag);
+            labels(lv_screen_active(), after, sizeof after);
+            bool moved = strcmp(before, after) || jobs != had;
+            if (moved != (STATES[i].mood == ACTS)) {
+                printf("%s, %s tag: was %s\n  now %s\n", STATES[i].name, unknown ? "unknown" : "linked", before, after);
+                assert(0);
+            }
+            if (STATES[i].mood == ACTS) continue;
+            // nothing is queued for later either, once the screen has stood a while
+            run(6000);
+            *after = 0;
+            labels(lv_screen_active(), after, sizeof after);
+            assert(!strcmp(before, after) && jobs == had);
+        }
+    }
+}
+
+// The two that wedged and crashed, step by step.
+static void test_tag_over_changes(void)
+{
+    // a delete that waits for Home's sync goes through, whatever tag arrives meanwhile
+    for (int unknown = 0; unknown < 2; unknown++) {
+        boot_tagged();
+        queued_delete();
+        near(unknown ? TAG_C : TAG_B);
+        answer(true);
+        run(20);
+        assert(last.kind == JOB_DELETE && last.remote == tagged_tv && out);
+        done(true);
+        assert(library->count == 1 && says("TV deleted") && !says("New tag"));
+        // still due: acted on as soon as the screen is left
+        tap_text("OK");
+        assert(last.kind == JOB_SYNC && out);
+        answer(true);   // Home's
+        run(20);
+        assert(unknown ? says("New tag") : on_fan());
+    }
+
+    // over a result screen nothing jumps, and a full remote can be picked afterwards
+    boot_tagged();
+    bool full = remote_link(tagged_fan, "0A:00:00:01") && remote_link(tagged_fan, "0A:00:00:02") &&
+                remote_link(tagged_fan, "0A:00:00:03");
+    assert(full);
+    deleted();
+    near(TAG_C);
+    assert(says("TV deleted") && !says("New tag"));
+    tap_text("OK");
+    answer(true);
+    run(20);
+    assert(says("New tag"));
+    tap_text("Fan");
+    assert(says("4 tags is the limit"));
+    tap_text("OK");
+    assert(says("Remotes") || says("Fan"));
+    assert(!says("Edit"));
+
+    // and one kept too long is forgotten
+    boot_tagged();
+    deleted();
+    near(TAG_C);
+    run(6000);
+    tap_text("OK");
+    answer(true);
+    run(20);
+    assert(!says("New tag"));
+}
+
+static void test_tag_from_skins(void)
+{
+    boot_tagged();
+    open_skins();
+    near(TAG_C);
+    tap_text("Fan");
+    done(true);
+    tap_text("OK");
+    assert(on_fan() && !says("Skins"));
+}
+
+// A tag left on several remotes, as after a restore, comes off all of them.
+static void test_tag_duplicates(void)
+{
+    for (int already = 0; already < 2; already++) {
+        Remote *three[] = {make(TV, "TV", "power"), make(FAN, "Fan", "power"), make(LIGHTS, "Lamp", "on")};
+        bool ok = remote_link(three[1], TAG_C) && remote_link(three[2], TAG_C) &&
+                  (!already || remote_link(three[0], TAG_C));
+        assert(ok);
+        boot(FINE, 3, three);
+        link_row("TV");
+        near(TAG_C);
+        if (!already) {
+            assert(last.remote == three[0]);
+            done(true);
+        }
+        assert(last.kind == JOB_SAVE && last.remote == three[1] && out);
+        done(true);
+        assert(last.kind == JOB_SAVE && last.remote == three[2] && out);
+        done(true);
+        assert(!out && remote_linked(three[0], TAG_C) && !remote_linked(three[1], TAG_C) &&
+               !remote_linked(three[2], TAG_C));
+        assert(says(already ? "Already linked" : "Tag moved from Fan"));
+    }
+}
+
 // ---- Saving the screen: what the UI says about itself ----
 
 static void test_working(void)
@@ -4216,6 +4397,10 @@ int main(int argc, char **argv)
     test_tag_link();
     test_tag_unlink();
     test_working();
+    test_tag_states();
+    test_tag_over_changes();
+    test_tag_from_skins();
+    test_tag_duplicates();
 
     puts("UI tests passed");
     lv_deinit();

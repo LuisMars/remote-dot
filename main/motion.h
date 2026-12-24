@@ -16,5 +16,7 @@ typedef struct {
     uint32_t turned_ms;
 } MotionState;
 
+// Sampling stops for a while: how it lies is kept, so that turning it back meanwhile still counts.
+void motion_pause(MotionState *m);
 // One sample: acceleration in g, z out of the glass. A Dot lying still reads 1 g upwards.
 Motion motion_feed(MotionState *m, float x, float y, float z, uint32_t now_ms);

@@ -14,12 +14,14 @@
 #define PICK_G       0.15f     // a change this large ends the stillness
 #define STILL_MS     3000
 
+void motion_pause(MotionState *m) { *m = (MotionState){.face_down = m->face_down}; }
+
 Motion motion_feed(MotionState *m, float x, float y, float z, uint32_t now_ms)
 {
     z *= GLASS_SIGN;
     bool down = z < FACE_DOWN_G && fabsf(sqrtf(x * x + y * y + z * z) - 1.0f) <= ONE_G_SLACK;
-    if (!m->started) {   // how it starts is no event
-        *m = (MotionState){.started = true, .face_down = down, .since_ms = now_ms, .x = x, .y = y, .z = z};
+    if (!m->started) {   // how it starts is no event; after a pause it may have been on its face already
+        *m = (MotionState){.started = true, .face_down = m->face_down || down, .since_ms = now_ms, .x = x, .y = y, .z = z};
         return MOTION_NONE;
     }
     Motion what = MOTION_NONE;

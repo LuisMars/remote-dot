@@ -7,6 +7,7 @@
 
 #include "ir_signal.h"
 #include "motion.h"
+#include "pace.h"
 #include "kode.h"
 #include "remote.h"
 #include "rest.h"
@@ -633,6 +634,74 @@ static void test_rest(void)
     assert(rest_step(&r, false, false, 13998) == GLASS_FULL);
     assert(rest_step(&r, false, false, 13999) == GLASS_DIM);
     assert(rest_step(&r, false, false, 59000) == GLASS_OFF);
+}
+
+static void test_motion_pause(void)
+{
+    MotionState m = {0};
+    uint32_t now = 1000;
+    hold(&m, &now, 1000, 0, 0, 1);
+    assert(hold(&m, &now, 1000, 0, 0, -1) == MOTION_FACE_DOWN);
+    // turned back while nothing was read
+    motion_pause(&m);
+    assert(m.face_down && hold(&m, &now, 1000, 0, 0, 1) == MOTION_FACE_UP);
+    // laid on its face while nothing was read: how it is found is no event
+    motion_pause(&m);
+    assert(!hold(&m, &now, 2000, 0, 0, -1) && m.face_down);
+}
+
+static void test_pace(void)
+{
+    const Watch on = {.glass = GLASS_FULL};
+    Watch w = on;
+    // on a lit screen nothing reads the accelerometer unless it is wanted
+    assert(!motion_every(&w));
+    w.wanted = true;
+    assert(motion_every(&w) == MOTION_MS);
+    w.parked = true;
+    assert(!motion_every(&w));
+    w.muted = true;   // turned back it unmutes, however long that takes
+    assert(motion_every(&w) == MOTION_DARK_MS);
+    w.idle_ms = SLEEP_AFTER_MS, w.glass = GLASS_OFF;
+    assert(motion_every(&w) == MOTION_DARK_MS);
+    // dimmed and dark it waits to be picked up, for ten minutes
+    w = (Watch){.glass = GLASS_DIM, .idle_ms = DIM_AFTER_MS};
+    assert(motion_every(&w) == MOTION_MS);
+    w.glass = GLASS_OFF;
+    assert(motion_every(&w) == MOTION_DARK_MS);
+    w.idle_ms = SLEEP_AFTER_MS - 1;
+    assert(motion_every(&w) == MOTION_DARK_MS);
+    w.idle_ms = SLEEP_AFTER_MS, w.wanted = true;
+    assert(!motion_every(&w));
+
+    w = on;
+    assert(tag_every(&w) == TAG_REST_MS && tag_window(&w) == TAG_WINDOW_MS);
+    w.listening = true;
+    assert(!tag_every(&w));
+    w = (Watch){.glass = GLASS_OFF, .idle_ms = OFF_AFTER_MS};
+    assert(!tag_every(&w));   // nothing to wake it for
+    w.tags = true;
+    assert(tag_every(&w) == TAG_DARK_REST_MS && tag_window(&w) == TAG_DARK_WINDOW_MS);
+    w.idle_ms = SLEEP_AFTER_MS;
+    assert(!tag_every(&w));
+    w = (Watch){.glass = GLASS_FULL, .parked = true};
+    assert(!tag_every(&w));
+
+    // one request out at a time, a rest after each, and none without the hardware
+    Pace p = {0};
+    assert(!pace_due(&p, 0, 5000) && !pace_due(&p, 100, 99) && pace_due(&p, 100, 100));
+    pace_asked(&p, false, 100);   // refused: after the same wait again
+    assert(!pace_due(&p, 100, 199) && pace_due(&p, 100, 200));
+    pace_asked(&p, true, 200);
+    assert(!pace_due(&p, 100, 100000));
+    pace_answered(&p, false, 450);
+    assert(!pace_due(&p, 100, 549) && pace_due(&p, 100, 550));
+    pace_asked(&p, true, UINT32_MAX - 10);
+    pace_answered(&p, false, UINT32_MAX - 10);
+    assert(!pace_due(&p, 100, 88) && pace_due(&p, 100, 89));
+    pace_asked(&p, true, 89);
+    pace_answered(&p, true, 90);
+    assert(!pace_due(&p, 100, 100000));
 }
 
 static void test_hostile(void)
@@ -1757,6 +1826,8 @@ int main(void)
     test_tag_scan();
     test_motion();
     test_rest();
+    test_motion_pause();
+    test_pace();
     test_buttons();
     test_slots();
     test_layouts();

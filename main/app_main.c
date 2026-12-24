@@ -2,7 +2,7 @@
 // The screen, buttons, clock and feedback in one Active Object; the slow jobs in app_main's task.
 #include "app.h"
 #include "chime.h"
-#include "rest.h"
+#include "pace.h"
 #include "skin.h"
 #include "esp_heap_caps.h"
 #include "kode.h"
@@ -27,15 +27,6 @@ KODE_APP_MANIFEST("Remote Dot", "tools");
 #define CARRIER_HZ  38000
 #define SEND_GAP_MS 25       // silence between copies
 #define REPEAT_MS   110      // the least time from one send to the next, so that holds are paced
-#define MOTION_MS   100      // ten samples a second: enough to time the half second of lying face down
-// A look for a tag keeps the reader's field up for NFC_WINDOW_MS, then it rests: about one look every 1.2 s,
-// which is soon enough for a tag held to the Dot and leaves the field off five sixths of the time.
-#define NFC_WINDOW_MS 200
-#define NFC_REST_MS   1000
-// With the screen off, only for a linked tag to wake it: half the window, and about every 2 s.
-#define NFC_DARK_WINDOW_MS 100
-#define NFC_DARK_REST_MS   1900
-#define MOTION_DARK_MS 200   // five samples a second still catch a hand picking it up
 #define ASK_AGAIN_MS   500   // a refused sleep or wake is asked again after this
 #define STACK_BYTES (12 * 1024)   // LVGL draws here, and learner_feed takes 1 KB
 
@@ -362,41 +353,36 @@ static void glass_step(void)
     glass_apply();
 }
 
-static bool left_alone(void) { return lv_tick_get() - saver.rest.used_ms >= SLEEP_AFTER_MS; }
+// ---- motion and tags ----
 
-// ---- motion ----
-
-// Read while a face down Dot would mean something, and while a dimmed or dark one waits to be picked up.
+// pace.c says how often each is asked.
 static struct {
     MotionState motion;
-    bool parked;      // the renderer is stopped
-    bool asked;       // a sample is on its way
-    uint32_t at;      // of the last request
+    Pace imu, nfc;
+    TagSeen seen;
+    bool parked;   // the renderer is stopped
 } sense;
 
-static bool dark(void) { return sense.parked || saver.rest.glass == GLASS_OFF; }
-
-static bool sensing(void)
+static Watch watch(void)
 {
-    if (ui_muted()) return true;   // turned back, it unmutes, however long that takes
-    if (saver.rest.glass != GLASS_FULL && !left_alone()) return true;
-    return !dark() && ui_wants_motion();
+    return (Watch){.glass = saver.rest.glass, .idle_ms = lv_tick_get() - saver.rest.used_ms, .parked = sense.parked,
+                   .listening = listening, .muted = ui_muted(), .wanted = ui_wants_motion(), .tags = ui_has_tags()};
 }
 
 static void sense_step(App *me)
 {
-    if (!sensing()) {
-        sense.motion = (MotionState){0};   // what comes later starts afresh
-    } else if (!sense.asked && lv_tick_elaps(sense.at) >= (dark() ? MOTION_DARK_MS : MOTION_MS)) {
-        sense.at = lv_tick_get();
-        sense.asked = kode_sys_imu_read(&me->super) == KODE_OK;
-    }
+    Watch w = watch();
+    uint32_t now = lv_tick_get(), every = motion_every(&w);
+    if (!every) motion_pause(&sense.motion);
+    else if (pace_due(&sense.imu, every, now))
+        pace_asked(&sense.imu, kode_sys_imu_read(&me->super) == KODE_OK, now);
 }
 
 static void sample(const kode_sys_imu_answer_t *a)
 {
-    sense.asked = false;
-    if (a->rc != KODE_OK || !sensing()) return;   // one failed read is nothing
+    pace_answered(&sense.imu, false, sense.imu.at_ms);   // counted from the request: one failed read is nothing
+    Watch w = watch();
+    if (a->rc != KODE_OK || !motion_every(&w)) return;
     // the chip's axes are the board's: z is out of the glass
     Motion what = motion_feed(&sense.motion, a->sample.a_mg[0] / 1000.0f, a->sample.a_mg[1] / 1000.0f,
                               a->sample.a_mg[2] / 1000.0f, lv_tick_get());
@@ -411,18 +397,11 @@ static void sample(const kode_sys_imu_answer_t *a)
 #error "the NFC reader is not configured: delete sdkconfig and build again"
 #endif
 
-static struct {
-    TagSeen seen;
-    bool asked, none;   // a look is under way; no reader is fitted
-    uint32_t at;        // when the last look ended
-} nfc;
-
 // The answer to one look. Only the tag's ID is read; nothing is written to it.
 static void nfc_answer(const kode_sys_nfc_read_answer_t *a)
 {
-    nfc.asked = false;
-    nfc.at = lv_tick_get();
-    if (a->rc == KODE_IO_ERROR) nfc.none = true;
+    uint32_t now = lv_tick_get();
+    pace_answered(&sense.nfc, a->rc == KODE_IO_ERROR, now);   // no reader: it is not asked again
     if (a->rc != KODE_OK && a->rc != KODE_TIMEOUT) return;   // the reader was busy: nothing was seen either way
     char id[TAG_MAX] = "";
     if (a->rc == KODE_OK && a->tag.uid_len * 3 <= TAG_MAX)
@@ -430,19 +409,18 @@ static void nfc_answer(const kode_sys_nfc_read_answer_t *a)
             snprintf(id + 3 * i, sizeof id - 3 * (size_t)i, "%02X:", a->tag.uid[i]);
     if (*id) id[strlen(id) - 1] = 0;
     // on a dark screen only a linked tag does anything
-    if (tag_look(&nfc.seen, id, nfc.at) && (saver.rest.glass != GLASS_OFF || ui_knows_tag(id))) {
+    if (tag_look(&sense.seen, id, now) && (saver.rest.glass != GLASS_OFF || ui_knows_tag(id))) {
         ui_tag(id);
         used(USE_TAG);
     }
 }
 
-// Not while the receiver listens; and on a dark screen only for a tag that would wake it, and not for ever.
 static void nfc_step(App *me)
 {
-    bool off = dark();
-    if (nfc.none || nfc.asked || listening || lv_tick_elaps(nfc.at) < (off ? NFC_DARK_REST_MS : NFC_REST_MS)) return;
-    if (off && (!ui_has_tags() || left_alone())) return;
-    nfc.asked = kode_sys_nfc_read_tag(&me->super, off ? NFC_DARK_WINDOW_MS : NFC_WINDOW_MS) == KODE_OK;
+    Watch w = watch();
+    uint32_t now = lv_tick_get();
+    if (pace_due(&sense.nfc, tag_every(&w), now))
+        pace_asked(&sense.nfc, kode_sys_nfc_read_tag(&me->super, tag_window(&w)) == KODE_OK, now);
 }
 #endif
 

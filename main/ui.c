@@ -26,6 +26,7 @@
 #define UNMUTE_MS   3000   // turned back while a job runs, the second Mute waits no longer than this
 #define ITEMS       (BUTTONS_MAX + 8)
 #define ASKED_MAX   32   // new tags remembered as asked about
+#define TAG_KEEP_MS 5000   // a tag that found a screen it may not act on is forgotten after this
 #define TITLE_X     (ARROW_X + 52)   // right after the arrow's target
 #define SHRINK      3     // how far a button's edges draw in under the finger
 #define EASE_MS     80    // and take to come back
@@ -72,6 +73,7 @@ static struct {
     } flip;
     struct {
         char due[TAG_MAX];                // one that came near, to be acted on; "" for none
+        uint32_t at;                      // when it came
         char asked[ASKED_MAX][TAG_MAX];   // new ones asked about, so that none is asked twice
         int asks;
     } tag;
@@ -657,7 +659,7 @@ static void open_home(void)
 
 static void open_remote(int index)
 {
-    ui.home = false;
+    ui.home = ui.skins = false;
     ui.index = index;
     ui.page = ui.cell = 0;
     ui.dirty = true;
@@ -930,7 +932,8 @@ static bool on_remote(void) { return ui.loaded && !ui.home && !ui.skins && !teac
 
 // ---- NFC tags ----
 
-static bool never(void) { return teach_on() || (edit_on() && edit_protects()); }
+// Where a tag may act: Home, a remote's pages, the skins, Edit's menu and Link a tag.
+static Mood mood(void) { return teach_on() ? MOOD_NEVER : edit_on() ? edit_mood() : MOOD_ACTS; }
 
 static void open_tagged(int index)
 {
@@ -939,18 +942,22 @@ static void open_tagged(int index)
     ui.idle_at = 0;   // or an earlier send's would turn this light off
     if (shown) return;
     edit_reset();
-    ui.skins = false;
     open_remote(index);
 }
 
 // Acts on the tag that came near, once nothing else is going on.
 static void tag_step(void)
 {
-    if (!*ui.tag.due || !ui.loaded || ui.busy >= 0 || ui.send.held || ui.waiting.on) return;
+    if (!*ui.tag.due || !ui.loaded) return;
+    Mood m = mood();
+    if (m == MOOD_NEVER || (m == MOOD_LATER && lv_tick_elaps(ui.tag.at) >= TAG_KEEP_MS)) {
+        *ui.tag.due = 0;
+        return;
+    }
+    if (m == MOOD_LATER || ui.busy >= 0 || ui.send.held || ui.waiting.on) return;
     char tag[TAG_MAX];
     memcpy(tag, ui.tag.due, sizeof tag);
     *ui.tag.due = 0;
-    if (never()) return;
     if (edit_on() && edit_awaits_tag()) {
         feel(FEEL_HEARD);
         edit_tag(tag);
@@ -975,7 +982,8 @@ static void tag_step(void)
 void ui_tag(const char *tag)
 {
     if (ui.dirty) build();
-    if (never()) return;   // nor is it kept for later
+    if (mood() == MOOD_NEVER) return;   // nor is it kept for later
+    ui.tag.at = lv_tick_get();
     snprintf(ui.tag.due, sizeof ui.tag.due, "%s", tag);
     tag_step();
 }
