@@ -13,7 +13,7 @@
 typedef enum { GLASS_FULL, GLASS_DIM, GLASS_OFF } Glass;
 typedef enum { USE_TOUCH, USE_KEY, USE_MOVE, USE_TAG } Use;
 // Zero to start. used_ms: of the last use; eat_touch: the finger that is down only woke the screen.
-typedef struct { Glass glass; uint32_t used_ms; bool eat_touch; } Rest;
+typedef struct { Glass glass; uint32_t used_ms; bool eat_touch, stirred; } Rest;   // stirred: woken by motion alone
 
 // Each tick: the state wanted now. busy: something is going on that the screen must not leave.
 Glass rest_step(Rest *r, bool busy, bool teaching, uint32_t now_ms);
@@ -21,3 +21,32 @@ Glass rest_step(Rest *r, bool busy, bool teaching, uint32_t now_ms);
 bool rest_use(Rest *r, Use use, uint32_t now_ms);
 // The finger left. false: it was one that only woke the screen.
 bool rest_lift(Rest *r, uint32_t now_ms);
+
+#define DIM_MIN 5         // per cent: the lowest lit brightness
+#define ASK_AGAIN_MS 500   // a refused sleep or wake is asked again after this
+
+// What the saver does to the screen, and hands on to the UI.
+typedef struct {
+    bool (*sleep)(bool off);             // false: not accepted
+    bool (*brightness)(uint8_t percent);   // never stored
+    void (*dark)(void);                  // the screen is going off
+    void (*key)(int key, bool pressed);  // a physical button, for the UI
+} Panel;
+
+// The screen as it is asked to be, and what is being held. Set up with saver_start.
+typedef struct {
+    Rest rest;
+    const Panel *panel;
+    uint8_t bright, pct;   // the brightness set in KodeOS, which is full; and what was last asked for
+    bool off;              // what was last asked of the panel: asleep or awake
+    uint32_t retry_at;     // after a refusal; 0 when none
+    bool finger;           // a finger is down
+    uint32_t keys;         // the buttons held, a bit each
+} Saver;
+
+void saver_start(Saver *s, const Panel *panel, uint8_t bright, uint32_t now_ms);
+bool saver_use(Saver *s, Use use, uint32_t now_ms);           // false: a touch that only wakes the screen
+bool saver_touch(Saver *s, bool pressed, uint32_t now_ms);    // whether the UI gets it
+void saver_key(Saver *s, int key, bool pressed, uint32_t now_ms);   // to the UI, then the screen
+void saver_step(Saver *s, bool working, bool teaching, uint32_t now_ms);
+void saver_refused(Saver *s, uint32_t now_ms);                // what was last asked did not happen

@@ -3828,6 +3828,22 @@ static void test_tag_opens(void)
 
 static void test_tag_waits(void)
 {
+    // however it waited, one kept too long is forgotten: here behind a button held for six seconds
+    boot_tagged();
+    tap_text("TV");
+    Spot held = spot(tagged_tv, 0, "vol_up");
+    touch(held.x, held.y, true);
+    run(200);
+    near(TAG_B);
+    for (int i = 0; i < 10; i++) {
+        sent();
+        run(600);
+    }
+    touch(held.x, held.y, false);
+    sent();
+    run(100);
+    assert(on_tv() && !out);
+
     // a send answers first
     boot_tagged();
     tap_text("TV");
@@ -4297,7 +4313,7 @@ static void test_tag_duplicates(void)
 static void test_working(void)
 {
     boot_tagged();
-    assert(!ui_working() && !ui_teaching() && ui_has_tags() && ui_knows_tag(TAG_A) && !ui_knows_tag(TAG_C));
+    assert(!ui_working() && !ui_teaching());
     tap_text("TV");
     jobs = 0;
     tap_slot(tagged_tv, 0, "power");
@@ -4331,19 +4347,8 @@ static void test_working(void)
     tap_row("Teach buttons");
     assert(ui_teaching() && !ui_working());
 
-    // muted until turned back
-    Remote *r = flipping();
-    assert(!ui_muted() && !ui_has_tags());
-    turn_over(MOTION_FACE_DOWN);
-    sent();
-    assert(ui_muted());
-    turn_over(MOTION_FACE_UP);
-    sent();
-    assert(!ui_muted());
-    (void)r;
-
     // a notice that ends while the screen is off is gone when it wakes: the clock does not need the screen
-    r = make(TV, "TV", "power");
+    Remote *r = make(TV, "TV", "power");
     boot(FINE, 1, &r);
     tap_text("TV");
     tap_slot(r, 0, "power");

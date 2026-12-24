@@ -26,7 +26,7 @@
 #define UNMUTE_MS   3000   // turned back while a job runs, the second Mute waits no longer than this
 #define ITEMS       (BUTTONS_MAX + 8)
 #define ASKED_MAX   32   // new tags remembered as asked about
-#define TAG_KEEP_MS 5000   // a tag that found a screen it may not act on is forgotten after this
+#define TAG_KEEP_MS 5000   // a tag that had to wait longer than this is forgotten
 #define TITLE_X     (ARROW_X + 52)   // right after the arrow's target
 #define SHRINK      3     // how far a button's edges draw in under the finger
 #define EASE_MS     80    // and take to come back
@@ -942,7 +942,7 @@ static void tag_step(void)
 {
     if (!*ui.tag.due || !ui.loaded) return;
     Mood m = mood();
-    if (m == MOOD_NEVER || (m == MOOD_LATER && lv_tick_elaps(ui.tag.at) >= TAG_KEEP_MS)) {
+    if (m == MOOD_NEVER || lv_tick_elaps(ui.tag.at) >= TAG_KEEP_MS) {   // however it came to wait
         *ui.tag.due = 0;
         return;
     }
@@ -1043,23 +1043,6 @@ bool ui_working(void)
 }
 
 bool ui_teaching(void) { return teach_on() || (edit_on() && edit_awaits_tag()); }
-
-bool ui_muted(void) { return ui.flip.remote != NULL; }
-
-bool ui_has_tags(void)
-{
-    for (int i = 0; i < ui.library.count; i++)
-        for (int j = 0; j < TAGS_MAX; j++)
-            if (*ui.library.items[i]->tags[j]) return true;
-    return false;
-}
-
-bool ui_knows_tag(const char *tag)
-{
-    for (int i = 0; i < ui.library.count; i++)
-        if (remote_linked(ui.library.items[i], tag)) return true;
-    return false;
-}
 
 void ui_key(Key key, bool pressed)
 {

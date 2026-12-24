@@ -11,7 +11,8 @@
 #define ONE_G_SLACK  0.15f     // only gravity: a Dot being moved about reads more or less
 #define FACE_DOWN_MS 500
 #define FACE_UP_MS   300
-#define PICK_G       0.15f     // a change this large ends the stillness
+#define PICK_G       0.15f     // a change this large, twice in a row, ends the stillness: one is a knock
+#define FOLLOW       0.2f      // where it rests is followed by this much a sample, so that a creep is none
 #define STILL_MS     3000
 
 void motion_pause(MotionState *m) { *m = (MotionState){.face_down = m->face_down}; }
@@ -27,7 +28,11 @@ Motion motion_feed(MotionState *m, float x, float y, float z, uint32_t now_ms)
     Motion what = MOTION_NONE;
     if (now_ms - m->since_ms >= STILL_MS) m->still = true;
     float dx = x - m->x, dy = y - m->y, dz = z - m->z;
-    if (sqrtf(dx * dx + dy * dy + dz * dz) > PICK_G) {
+    if (sqrtf(dx * dx + dy * dy + dz * dz) <= PICK_G) {
+        m->over = 0;
+        m->x += FOLLOW * dx, m->y += FOLLOW * dy, m->z += FOLLOW * dz;
+    } else if (++m->over >= 2) {
+        m->over = 0;
         if (m->still) what = MOTION_PICKED_UP;
         m->still = false;
         m->x = x, m->y = y, m->z = z;

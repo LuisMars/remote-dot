@@ -14,6 +14,7 @@ typedef struct {
     float x, y, z;
     bool started, turning;   // turning: on its way over, since turned_ms
     uint32_t turned_ms;
+    uint8_t over;            // samples in a row away from where it rests
 } MotionState;
 
 // Sampling stops for a while: how it lies is kept, so that turning it back meanwhile still counts.

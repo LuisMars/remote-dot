@@ -648,12 +648,15 @@ bool remote_unlink(Remote *r, const char *tag)
 bool tag_look(TagSeen *s, const char *tag, uint32_t now_ms)
 {
     if (!*tag) {
-        if (now_ms - s->seen_ms >= TAG_GONE_MS) *s->id = 0;
+        // a single empty look says nothing: the reader misses now and then, and may not have looked for long
+        if (s->misses < 2) s->misses++;
+        if (s->misses == 2 && now_ms - s->seen_ms >= TAG_GONE_MS) *s->id = 0;
         return false;
     }
     bool fresh = strcmp(s->id, tag) != 0;
     snprintf(s->id, sizeof s->id, "%s", tag);
     s->seen_ms = now_ms;
+    s->misses = 0;
     return fresh;
 }
 

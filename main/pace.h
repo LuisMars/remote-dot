@@ -10,9 +10,6 @@
 // which is soon enough for a tag held to the Dot and leaves the field off five sixths of the time.
 #define TAG_WINDOW_MS  200
 #define TAG_REST_MS    1000
-// With the screen off, only for a linked tag to wake it: half the window, and about every 2 s.
-#define TAG_DARK_WINDOW_MS 100
-#define TAG_DARK_REST_MS   1900
 
 // What the choice depends on.
 typedef struct {
@@ -20,14 +17,12 @@ typedef struct {
     uint32_t idle_ms;    // since the last use
     bool parked;         // the renderer is stopped
     bool listening;      // the infrared receiver is at work: the reader is left alone with the radio chip
-    bool muted;          // laid face down it muted, and has not been turned back
     bool wanted;         // the screen shown would act on being laid face down
-    bool tags;           // some remote opens with a tag
 } Watch;
 
 uint32_t motion_every(const Watch *w);   // ms from one sample to the next; 0: none is wanted
-uint32_t tag_every(const Watch *w);      // ms of rest after a look; 0: no look
-uint32_t tag_window(const Watch *w);     // ms the next look lasts
+// ms of rest after a look; 0: no look. None with the screen off, or a tag lying near would keep waking it.
+uint32_t tag_every(const Watch *w);
 
 // One request at a time. Zero to start. gone: there is no such hardware.
 typedef struct { bool asked, gone; uint32_t at_ms; } Pace;

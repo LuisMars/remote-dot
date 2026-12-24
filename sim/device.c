@@ -119,7 +119,7 @@ void next_skin(void) { ui_skin((int)(skin - SKINS + 1) % SKIN_COUNT); }
 void tag_key(int known)
 {
     const char *tag = known ? KNOWN_TAG : "04:11:22:33";
-    if (rest.glass == GLASS_OFF && !ui_knows_tag(tag)) return;
+    if (rest.glass == GLASS_OFF) return;   // tags are not looked for
     ui_tag(tag);
     rest_use(&rest, USE_TAG, rest_ms);
 }

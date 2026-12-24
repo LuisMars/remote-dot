@@ -27,7 +27,6 @@ KODE_APP_MANIFEST("Remote Dot", "tools");
 #define CARRIER_HZ  38000
 #define SEND_GAP_MS 25       // silence between copies
 #define REPEAT_MS   110      // the least time from one send to the next, so that holds are paced
-#define ASK_AGAIN_MS   500   // a refused sleep or wake is asked again after this
 #define STACK_BYTES (12 * 1024)   // LVGL draws here, and learner_feed takes 1 KB
 
 static QueueHandle_t jobs, answers;
@@ -291,66 +290,24 @@ static StackType_t stack[STACK_BYTES / sizeof(StackType_t)];
 // is laid out for that, so it does not start until the screen has turned.
 // ---- saving the screen ----
 
-// rest.c says what the screen should be; this asks AO_Display for it. The app runs on with the glass off.
-static struct {
-    Rest rest;
-    uint8_t bright, pct;   // the brightness set in KodeOS, which is full; and what the glass was last asked for
-    bool off;              // what AO_Display was last asked for: asleep or awake
-    uint32_t retry_at;     // after a refusal; 0 when none
-    bool finger;           // a finger is down
-    uint8_t keys;          // the buttons held, a bit each
-} saver;
+// rest.c decides; here is what it does it with. The app runs on with the panel off.
+static Saver saver;
 
-static void glass_apply(void)
-{
-    if (saver.retry_at && (int32_t)(lv_tick_get() - saver.retry_at) < 0) return;
-    saver.retry_at = 0;
-    bool off = saver.rest.glass == GLASS_OFF;
-    if (off != saver.off) {
-        if (kode_sys_screen_sleep(off) != KODE_OK) return;   // again at the next tick
-        saver.off = off;
-        if (off) feel(FEEL_IDLE);
-    }
-    int dim = saver.bright / DIM_SHARE;
-    if (dim < (int)KODE_SYS_SCREEN_BRIGHT_MIN) dim = KODE_SYS_SCREEN_BRIGHT_MIN;
-    uint8_t pct = saver.rest.glass == GLASS_FULL ? saver.bright : (uint8_t)dim;
-    // Asked right behind a wake, so that the glass lights once, at this level. Never stored.
-    if (!off && pct != saver.pct && kode_sys_screen_brightness(pct) == KODE_OK) saver.pct = pct;
-}
+_Static_assert(DIM_MIN == KODE_SYS_SCREEN_BRIGHT_MIN, "the lowest lit level has moved");
 
-// The Dot was used. false: a touch that only wakes the screen.
-static bool used(Use use)
-{
-    bool forward = rest_use(&saver.rest, use, lv_tick_get());
-    saver.retry_at = 0;   // no waiting to wake
-    glass_apply();        // at once, not at the next tick
-    return forward;
-}
+static bool panel_sleep(bool off) { return kode_sys_screen_sleep(off) == KODE_OK; }
+static bool panel_brightness(uint8_t pct) { return kode_sys_screen_brightness(pct) == KODE_OK; }
+static void panel_dark(void) { feel(FEEL_IDLE); }
+static void panel_key(int key, bool pressed) { ui_key((Key)key, pressed); }
+static const Panel PANEL = {panel_sleep, panel_brightness, panel_dark, panel_key};
 
-// Whether the UI gets this touch: not one that landed on a dark screen, until that finger has lifted.
-static bool touch_passes(const TouchEvt *t)
-{
-    if (t->pressed) {
-        saver.finger = true;
-        return used(USE_TOUCH);
-    }
-    if (!saver.finger) return true;
-    saver.finger = false;
-    return rest_lift(&saver.rest, lv_tick_get());
-}
+static void used(Use use) { saver_use(&saver, use, lv_tick_get()); }
 
 static void sleep_answered(const DisplaySleepEvt *a)
 {
     // WOKEN: a sleep that our own wake overtook
     if (a->who != DISPLAY_SLEEP_WHO_APP || a->rc == KODE_OK || a->why == DISPLAY_SLEEP_WHY_WOKEN) return;
-    saver.off = !saver.off;   // it did not happen; every request can safely be made again
-    saver.retry_at = (lv_tick_get() + ASK_AGAIN_MS) | 1;
-}
-
-static void glass_step(void)
-{
-    rest_step(&saver.rest, ui_working() || saver.finger || saver.keys, ui_teaching(), lv_tick_get());
-    glass_apply();
+    saver_refused(&saver, lv_tick_get());
 }
 
 // ---- motion and tags ----
@@ -366,7 +323,7 @@ static struct {
 static Watch watch(void)
 {
     return (Watch){.glass = saver.rest.glass, .idle_ms = lv_tick_get() - saver.rest.used_ms, .parked = sense.parked,
-                   .listening = listening, .muted = ui_muted(), .wanted = ui_wants_motion(), .tags = ui_has_tags()};
+                   .listening = listening, .wanted = ui_wants_motion()};
 }
 
 static void sense_step(App *me)
@@ -403,13 +360,14 @@ static void nfc_answer(const kode_sys_nfc_read_answer_t *a)
     uint32_t now = lv_tick_get();
     pace_answered(&sense.nfc, a->rc == KODE_IO_ERROR, now);   // no reader: it is not asked again
     if (a->rc != KODE_OK && a->rc != KODE_TIMEOUT) return;   // the reader was busy: nothing was seen either way
+    Watch w = watch();
+    if (!tag_every(&w) && !listening) return;                // the screen went off meanwhile
     char id[TAG_MAX] = "";
     if (a->rc == KODE_OK && a->tag.uid_len * 3 <= TAG_MAX)
         for (int i = 0; i < a->tag.uid_len; i++)
             snprintf(id + 3 * i, sizeof id - 3 * (size_t)i, "%02X:", a->tag.uid[i]);
     if (*id) id[strlen(id) - 1] = 0;
-    // on a dark screen only a linked tag does anything
-    if (tag_look(&sense.seen, id, now) && (saver.rest.glass != GLASS_OFF || ui_knows_tag(id))) {
+    if (tag_look(&sense.seen, id, now)) {
         ui_tag(id);
         used(USE_TAG);
     }
@@ -420,7 +378,7 @@ static void nfc_step(App *me)
     Watch w = watch();
     uint32_t now = lv_tick_get();
     if (pace_due(&sense.nfc, tag_every(&w), now))
-        pace_asked(&sense.nfc, kode_sys_nfc_read_tag(&me->super, tag_window(&w)) == KODE_OK, now);
+        pace_asked(&sense.nfc, kode_sys_nfc_read_tag(&me->super, TAG_WINDOW_MS) == KODE_OK, now);
 }
 #endif
 
@@ -431,7 +389,7 @@ static void turn(App *me)
         return;
     }
     turned = true;
-    saver.rest = (Rest){.used_ms = lv_tick_get()};
+    saver.rest = (Rest){.used_ms = lv_tick_get()};   // unused from now, not from the start of the clock
     ui_start();
 }
 
@@ -448,7 +406,7 @@ static QState running(App *me, const QEvt *e)
             take_answer();
             cue_step();
             ui_tick();
-            glass_step();
+            saver_step(&saver, ui_working(), ui_teaching(), lv_tick_get());
             sense_step(me);
 #if REMOTE_DOT_NFC
             nfc_step(me);
@@ -461,7 +419,8 @@ static QState running(App *me, const QEvt *e)
     case AUDIO_DONE_SIG: sound_ended(); break;
     case RENDER: kscreen_tick(&me->screen); break;
     case TOUCH_EVT_SIG:
-        if (touch_passes((const TouchEvt *)e)) kscreen_touch(&me->screen, (const TouchEvt *)e);
+        if (saver_touch(&saver, ((const TouchEvt *)e)->pressed, lv_tick_get()))
+            kscreen_touch(&me->screen, (const TouchEvt *)e);
         break;
     case DISPLAY_REPAINT_SIG:
         sense.parked = false;
@@ -477,7 +436,7 @@ static QState running(App *me, const QEvt *e)
     case NFC_READ_RSP_SIG: nfc_answer((const kode_sys_nfc_read_answer_t *)e); break;
 #endif
     case POWER_CRITICAL_SIG:
-        used(USE_MOVE);   // the warning is to be seen
+        used(USE_TAG);   // the warning is to be seen
         kscreen_critical(&me->screen, (const PowerCriticalEvt *)e);
         break;
     case BUTTON_EVT_SIG: {
@@ -487,14 +446,8 @@ static QState running(App *me, const QEvt *e)
             [KODE_SYS_BUTTON_TOP] = K_ACTION, [KODE_SYS_BUTTON_BOT] = K_BACK,
         };
         const ButtonEvt *button = (const ButtonEvt *)e;
-        if (turned && (unsigned)button->id < Q_DIM(keys)) {
-            // the UI first: a press is never held back by the screen
-            ui_key(keys[button->id], button->pressed);
-            if (button->pressed) {
-                saver.keys |= (uint8_t)(1u << button->id);
-                used(USE_KEY);
-            } else saver.keys &= (uint8_t)~(1u << button->id);
-        }
+        if (turned && (unsigned)button->id < Q_DIM(keys))
+            saver_key(&saver, keys[button->id], button->pressed, lv_tick_get());
         break;
     }
     default: return Q_SUPER(&QHsm_top);
@@ -507,7 +460,8 @@ static QState opening(App *me, const QEvt *e)
     if (e->sig == DISPLAY_STATE_SIG && kscreen_open(&me->screen, (const DisplayStateEvt *)e) == KODE_OK) {
         // the level set in KodeOS, read before anything here has changed it
         uint8_t bright = ((const DisplayStateEvt *)e)->bright;
-        saver.bright = saver.pct = bright >= KODE_SYS_SCREEN_BRIGHT_MIN ? bright : KODE_SYS_SCREEN_BRIGHT_MAX;
+        saver_start(&saver, &PANEL, bright >= KODE_SYS_SCREEN_BRIGHT_MIN ? bright : KODE_SYS_SCREEN_BRIGHT_MAX,
+                    lv_tick_get());
         return Q_TRAN(&running);
     }
     return Q_SUPER(&QHsm_top);

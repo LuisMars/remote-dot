@@ -487,11 +487,19 @@ static void test_tag_scan(void)
     // gone for less than 2 s is no new approach
     assert(!tag_look(&s, "", 61000) && !tag_look(&s, TAG4, 61999));
     assert(!tag_look(&s, "", 63998) && !tag_look(&s, TAG4, 63999));
-    assert(!tag_look(&s, "", 65999) && tag_look(&s, TAG4, 66000));
+    // one empty look never makes it gone, however long it took
+    assert(!tag_look(&s, "", 65999) && !tag_look(&s, TAG4, 66000));
+    assert(!tag_look(&s, "", 67200) && !tag_look(&s, TAG4, 68400));
+    // the screen off for long, no looks at all, and one miss as the reader starts again
+    assert(!tag_look(&s, TAG4, 900000) && !tag_look(&s, "", 901200) && !tag_look(&s, TAG4, 902400));
+    // two in a row, over 2 s: gone
+    assert(!tag_look(&s, "", 903600) && !tag_look(&s, "", 904800) && tag_look(&s, TAG4, 906000));
+    assert(!tag_look(&s, "", 907000) && !tag_look(&s, "", 907500) && !tag_look(&s, TAG4, 907600));
     // another tag is new at once
     assert(tag_look(&s, TAG7, 66100) && tag_look(&s, TAG4, 66200));
     // the clock wraps
-    assert(!tag_look(&s, TAG4, UINT32_MAX - 500) && !tag_look(&s, "", 1000) && !tag_look(&s, TAG4, 1100));
+    assert(!tag_look(&s, TAG4, UINT32_MAX - 500) && !tag_look(&s, "", 500) && !tag_look(&s, "", 1000));
+    assert(!tag_look(&s, TAG4, 1100));
 }
 
 // Samples every 100 ms from *now for ms; returns what was said, which is at most one thing.
@@ -560,16 +568,31 @@ static void test_motion(void)
     m = (MotionState){0};
     assert(!hold(&m, &now, 5000, 0, 0, -1) && m.face_down);
 
-    // picked up: a change of more than .15 g after 3 s of stillness
+    // picked up: a change of more than .15 g, in two samples in a row, after 3 s of stillness
     m = (MotionState){0};
     assert(!motion_feed(&m, 0, 0, 1, now));
-    assert(!motion_feed(&m, .14f, 0, 1, now += 4000));
+    assert(!motion_feed(&m, .14f, 0, 1, now += 4000) && !motion_feed(&m, .14f, 0, 1, now += 100));
+    m = (MotionState){0};
+    assert(!motion_feed(&m, 0, 0, 1, now));
+    assert(!motion_feed(&m, .16f, 0, 1, now += 4000));
     assert(motion_feed(&m, .16f, 0, 1, now += 100) == MOTION_PICKED_UP);
     // only once: it has to rest again
-    assert(!motion_feed(&m, .5f, 0, 1, now += 100));
-    assert(!motion_feed(&m, .1f, 0, 1, now += 2990));
-    assert(!motion_feed(&m, .1f, 0, 1, now += 2990));
-    assert(motion_feed(&m, .5f, 0, 1, now += 100) == MOTION_PICKED_UP);
+    assert(!motion_feed(&m, .5f, 0, 1, now += 100) && !motion_feed(&m, .5f, 0, 1, now += 100));
+    assert(!motion_feed(&m, .1f, 0, 1, now += 100) && !motion_feed(&m, .1f, 0, 1, now += 100));
+    assert(!motion_feed(&m, .1f, 0, 1, now += 3000));
+    assert(!motion_feed(&m, .5f, 0, 1, now += 100) && motion_feed(&m, .5f, 0, 1, now += 100) == MOTION_PICKED_UP);
+    // one knock is not a hand
+    m = (MotionState){0};
+    hold(&m, &now, 4000, 0, 0, 1);
+    assert(!motion_feed(&m, .6f, 0, 1.4f, now += 100) && !hold(&m, &now, 1000, 0, 0, 1));
+    assert(!motion_feed(&m, .6f, 0, 1.4f, now += 100) && !hold(&m, &now, 4000, 0, 0, 1));
+    // nor is a creep on a cushion: half a g over 25 s
+    m = (MotionState){0};
+    hold(&m, &now, 4000, 0, 0, 1);
+    for (int i = 1; i <= 250; i++) assert(!motion_feed(&m, .002f * i, 0, 1, now += 100));
+    // while a lift, a quick change, still counts
+    hold(&m, &now, 4000, .5f, 0, 1);
+    assert(hold(&m, &now, 300, .5f, .4f, .8f) == MOTION_PICKED_UP);
     // the millisecond clock wraps
     m = (MotionState){0};
     now = UINT32_MAX - 200;
@@ -614,6 +637,21 @@ static void test_rest(void)
         assert(rest_step(&r, false, false, r.used_ms + 60000) == GLASS_OFF);
         assert(rest_use(&r, use, r.used_ms + 70000) && r.glass == GLASS_FULL);
     }
+
+    // woken by motion alone and left: dark again after 15 s
+    r = (Rest){.glass = GLASS_OFF};
+    assert(rest_use(&r, USE_MOVE, 1000000) && r.glass == GLASS_FULL);
+    assert(rest_step(&r, false, false, 1014999) == GLASS_FULL && rest_step(&r, false, false, 1015000) == GLASS_OFF);
+    // used after all: the usual times
+    rest_use(&r, USE_MOVE, 1100000);
+    assert(rest_use(&r, USE_KEY, 1101000));
+    assert(rest_step(&r, false, false, 1116000) == GLASS_DIM && rest_step(&r, false, false, 1160999) == GLASS_DIM);
+    // moved while lit: nothing changes
+    rest_use(&r, USE_TOUCH, 1200000), rest_lift(&r, 1200000);
+    rest_use(&r, USE_MOVE, 1200100);
+    assert(rest_step(&r, false, false, 1215100) == GLASS_DIM);
+
+    rest_use(&r, USE_KEY, 1300000);
 
     // busy, as while volume is held for two minutes, it never dims
     uint32_t now = r.used_ms;
@@ -660,10 +698,6 @@ static void test_pace(void)
     assert(motion_every(&w) == MOTION_MS);
     w.parked = true;
     assert(!motion_every(&w));
-    w.muted = true;   // turned back it unmutes, however long that takes
-    assert(motion_every(&w) == MOTION_DARK_MS);
-    w.idle_ms = SLEEP_AFTER_MS, w.glass = GLASS_OFF;
-    assert(motion_every(&w) == MOTION_DARK_MS);
     // dimmed and dark it waits to be picked up, for ten minutes
     w = (Watch){.glass = GLASS_DIM, .idle_ms = DIM_AFTER_MS};
     assert(motion_every(&w) == MOTION_MS);
@@ -671,18 +705,18 @@ static void test_pace(void)
     assert(motion_every(&w) == MOTION_DARK_MS);
     w.idle_ms = SLEEP_AFTER_MS - 1;
     assert(motion_every(&w) == MOTION_DARK_MS);
+    // and nothing keeps it going after that, muted or not
     w.idle_ms = SLEEP_AFTER_MS, w.wanted = true;
+    assert(!motion_every(&w));
+    w.glass = GLASS_DIM;
     assert(!motion_every(&w));
 
     w = on;
-    assert(tag_every(&w) == TAG_REST_MS && tag_window(&w) == TAG_WINDOW_MS);
+    assert(tag_every(&w) == TAG_REST_MS);
     w.listening = true;
     assert(!tag_every(&w));
+    // no tags are looked for with the screen off
     w = (Watch){.glass = GLASS_OFF, .idle_ms = OFF_AFTER_MS};
-    assert(!tag_every(&w));   // nothing to wake it for
-    w.tags = true;
-    assert(tag_every(&w) == TAG_DARK_REST_MS && tag_window(&w) == TAG_DARK_WINDOW_MS);
-    w.idle_ms = SLEEP_AFTER_MS;
     assert(!tag_every(&w));
     w = (Watch){.glass = GLASS_FULL, .parked = true};
     assert(!tag_every(&w));
@@ -702,6 +736,122 @@ static void test_pace(void)
     pace_asked(&p, true, 89);
     pace_answered(&p, true, 90);
     assert(!pace_due(&p, 100, 100000));
+}
+
+// What the saver did, in order.
+static char did[256];
+static bool refuse;
+static void note(const char *what, int value) { snprintf(did + strlen(did), sizeof did - strlen(did), "%s%d ", what, value); }
+static bool fake_sleep(bool off) { note("sleep", off); return !refuse; }
+static bool fake_brightness(uint8_t pct) { note("bright", pct); return !refuse; }
+static void fake_dark(void) { note("dark", 0); }
+static void fake_ui_key(int key, bool pressed) { note(pressed ? "press" : "release", key); }
+static const Panel FAKE = {fake_sleep, fake_brightness, fake_dark, fake_ui_key};
+
+static bool said(const char *want)
+{
+    bool same = !strcmp(did, want);
+    if (!same) printf("did '%s', not '%s'\n", did, want);
+    *did = 0;
+    return same;
+}
+
+static void test_saver(void)
+{
+    Saver s;
+    refuse = false;
+    saver_start(&s, &FAKE, 80, 1000);
+    saver_step(&s, false, false, 1100);
+    assert(said(""));
+    saver_step(&s, false, false, 1000 + DIM_AFTER_MS);
+    assert(said("bright16 "));
+    saver_step(&s, false, false, 1000 + OFF_AFTER_MS);
+    assert(said("sleep1 dark0 "));
+    saver_step(&s, false, false, 2000 + OFF_AFTER_MS);
+    assert(said(""));
+
+    // a button goes to the UI first, and then the screen wakes, dimmed
+    saver_key(&s, 4, true, 100000);
+    assert(said("press4 sleep0 "));
+    saver_key(&s, 4, false, 100100);
+    assert(said("release4 "));
+    // the next brightens to the level KodeOS has
+    saver_key(&s, 4, true, 101000);
+    assert(said("press4 bright80 "));
+    // and held it counts as busy
+    for (uint32_t t = 101000; t < 300000; t += 1000) saver_step(&s, false, false, t);
+    assert(said(""));
+    saver_key(&s, 4, false, 300000);
+    assert(said("release4 "));
+
+    // so does a finger left on the glass
+    assert(saver_touch(&s, true, 300000));
+    for (uint32_t t = 300000; t < 500000; t += 1000) saver_step(&s, false, false, t);
+    assert(saver_touch(&s, false, 500000) && said(""));
+    // and what the UI is busy with
+    for (uint32_t t = 500000; t < 700000; t += 1000) saver_step(&s, true, false, t);
+    assert(said(""));
+
+    // a touch on a dark screen wakes it and goes no further, until the finger has lifted
+    saver_step(&s, false, false, 700000 + OFF_AFTER_MS);
+    assert(said("sleep1 dark0 "));
+    assert(!saver_touch(&s, true, 800000));
+    assert(said("sleep0 "));   // it slept at full, and wakes so
+    assert(!saver_touch(&s, true, 800100) && !saver_touch(&s, false, 800200));
+    assert(saver_touch(&s, true, 800300) && saver_touch(&s, false, 800400) && said(""));
+    // a lift of nothing is passed on
+    assert(saver_touch(&s, false, 800500));
+
+    // picking it up wakes it to full
+    saver_step(&s, false, false, 800500 + DIM_AFTER_MS);
+    saver_step(&s, false, false, 800500 + OFF_AFTER_MS);
+    *did = 0;
+    assert(saver_use(&s, USE_MOVE, 900000) && said("sleep0 bright80 "));
+
+    // a sleep that was not accepted is asked again at the next step; the panel is lit, so a touch works
+    saver_step(&s, false, false, 900000 + DIM_AFTER_MS - 1);
+    *did = 0;
+    refuse = true;
+    saver_step(&s, false, false, 900000 + DIM_AFTER_MS);
+    assert(said("sleep1 "));
+    assert(saver_touch(&s, true, 916000) && saver_touch(&s, false, 916100));
+    refuse = false;
+    saver_step(&s, false, false, 1000000);
+    saver_step(&s, false, false, 1100000);
+    *did = 0;
+
+    // one accepted and then refused: asked again after half a second, and till then a touch works
+    saver_use(&s, USE_KEY, 1200000);
+    saver_use(&s, USE_KEY, 1200001);
+    saver_step(&s, false, false, 1200001 + OFF_AFTER_MS);
+    *did = 0;
+    saver_refused(&s, 1270000);
+    saver_step(&s, false, false, 1270400);
+    assert(said(""));
+    assert(saver_touch(&s, true, 1270450) && saver_touch(&s, false, 1270460));
+    saver_step(&s, false, false, 1270460 + OFF_AFTER_MS);
+    assert(strstr(did, "sleep1 "));
+    *did = 0;
+    saver_refused(&s, 1400000);
+    saver_step(&s, false, false, 1400600);
+    assert(said("sleep1 dark0 "));
+
+    // a wake that was refused is asked again, and the level is right when it comes
+    assert(!saver_touch(&s, true, 1500000));
+    saver_touch(&s, false, 1500100);
+    *did = 0;
+    saver_refused(&s, 1500200);
+    saver_step(&s, false, false, 1500800);
+    assert(said("sleep0 "));
+    // and a use does not wait for the half second
+    saver_refused(&s, 1501000);
+    saver_use(&s, USE_KEY, 1501001);
+    assert(said("sleep0 "));
+
+    // a level under the lowest is not asked for
+    saver_start(&s, &FAKE, 10, 0);
+    saver_step(&s, false, false, DIM_AFTER_MS);
+    assert(said("bright5 "));
 }
 
 static void test_hostile(void)
@@ -1828,6 +1978,7 @@ int main(void)
     test_rest();
     test_motion_pause();
     test_pace();
+    test_saver();
     test_buttons();
     test_slots();
     test_layouts();
