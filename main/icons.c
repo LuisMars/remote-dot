@@ -101,6 +101,8 @@ const lv_image_dsc_t *icon(Icon which)
         [ICON_BACK] = &chevron_30,          [ICON_PALETTE] = &palette_40,
         [ICON_CHECK] = &check_30,           [ICON_MORE] = &more_48,
         [ICON_TAG_LARGE] = &tag_96,         [ICON_BACKSPACE] = &backspace_40,
+        [ICON_UP] = &up_32,                 [ICON_DOWN] = &down_32,
+        [ICON_LEFT] = &left_32,             [ICON_RIGHT] = &right_32,
     };
     return icons[which];
 }

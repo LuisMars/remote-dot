@@ -21,6 +21,8 @@
 #define LIST_Y      (BAR_H + 8)
 #define LIST_END    386  // where a list stops, so that its last row is clear of the curve
 #define LEGEND_GAP  12
+#define LEGEND_WORD 92    // the most a name in the legend takes
+#define TITLE_LEAST 88    // the name in the bar is never narrower: it is touched
 #define STACK_END   408   // and of the legend with one word above the other, which reaches higher
 #define WAIT_MS     1000   // a press that waited longer for a sync is forgotten
 #define CANCEL_MS   1200   // or for a listen to stop, which takes up to a second
@@ -279,10 +281,10 @@ static void keys_only_page(const Remote *r)
         more_face(button(lv_screen_active(), DO_MORE, 0, LOOK_QUIET, 156, 268, 190, 116));
 }
 
-// What blue and red send that the page does not show, beside the real buttons: blue left of red, or above
-// it when the title needs the room. Returns where it starts, or LEGEND_END + LEGEND_GAP when there is
-// nothing to say.
-static int legend(const Remote *r, bool stacked)
+// What blue and red send, beside the real buttons: what was chosen for them, and on a layout's page the
+// usual when the page does not show it. Blue left of red, or above it when the title needs the room. Returns
+// where it starts, or LEGEND_END + LEGEND_GAP when there is nothing to say.
+static int legend(const Remote *r, bool layout, bool stacked)
 {
     const struct { Key key; uint32_t colour; } KEYS[] = {{K_BACK, skin->red}, {K_ACTION, skin->blue}};
     Placed p[PLACED_MAX];
@@ -292,12 +294,12 @@ static int legend(const Remote *r, bool stacked)
     int wide[2] = {0}, widest = 0;
     for (int i = 0; i < 2; i++) {
         const char *id = layout_key(r, KEYS[i].key);
-        if (!id || find(p, n, id) >= 0) continue;
-        word[i] = is(id, "ok") ? "OK" : is(id, "back") ? "Back" : id;
+        if (!id || (!*r->keys[KEYS[i].key] && (!layout || find(p, n, id) >= 0))) continue;
+        word[i] = button_label(r->kind, id);
         lv_point_t size;
         lv_text_get_size(&size, word[i], &kui_font_button, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        wide[i] = size.x;
-        if (size.x > widest) widest = size.x;
+        wide[i] = size.x < LEGEND_WORD ? size.x : LEGEND_WORD;
+        if (wide[i] > widest) widest = wide[i];
     }
     if (!word[0] && !word[1]) return x;
     stacked = stacked && word[0] && word[1];
@@ -308,6 +310,8 @@ static int legend(const Remote *r, bool stacked)
         int left = stacked ? x : (x -= LEGEND_GAP + wide[i] + 6 + 14);
         int top = stacked && i == 0 ? height : 0;   // red below
         lv_obj_t *label = text(ui.legend, word[i], &kui_font_button, wide[i]);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);   // a long name is cut
+        lv_obj_set_height(label, height);
         lv_obj_set_style_text_color(label, lv_color_hex(skin->text), 0);
         lv_obj_set_pos(label, left + 14 + 6, top);
         fill(box(ui.legend, left, top + height / 2 - 7, 14, 14), KEYS[i].colour, LV_RADIUS_CIRCLE);
@@ -455,13 +459,14 @@ static void remote_screen(void)
 {
     const Remote *r = current();
     arrow(DO_HOME, 0);
-    bool keys = r->count && !is_grid();
-    int start = keys ? legend(r, false) : LEGEND_END + LEGEND_GAP;
+    bool layout = !is_grid();
+    int start = r->count ? legend(r, layout, false) : LEGEND_END + LEGEND_GAP;
     lv_point_t size;
     lv_text_get_size(&size, r->name, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    if (start <= LEGEND_END && size.x > start - 8 - TITLE_X) {
+    int need = size.x > TITLE_LEAST ? size.x : TITLE_LEAST;   // the name is a button too
+    if (start <= LEGEND_END && need > start - 8 - TITLE_X) {
         lv_obj_delete(ui.legend);
-        start = legend(r, true);
+        start = legend(r, layout, true);
     }
     title(r->name, start <= LEGEND_END ? start - 8 : TITLE_END);
 
@@ -929,6 +934,18 @@ static void skin_key(Key key)
     ui_skin(next);
 }
 
+// A button the D-pad, blue or red sends: as a press of it on the page, held while the key is.
+static void send_key(const Remote *r, const char *id, Key key)
+{
+    Item item = {.action = DO_SEND, .arg = remote_index(r, id)};
+    item.repeats = r->buttons[item.arg].repeats;   // a copy's own; a slot says it itself
+    for (int i = 0; i < LAYOUTS[r->kind].count; i++)
+        if (is(LAYOUTS[r->kind].slots[i].id, id)) item.repeats = LAYOUTS[r->kind].slots[i].repeats;
+    for (int i = 0; i < ui.count; i++)
+        if (ui.items[i].action == DO_SEND && ui.items[i].arg == item.arg) item.obj = ui.items[i].obj;
+    act(&item, key, true, lv_tick_get());
+}
+
 // The cell the D-pad moves to, or -1: left and right in reading order, up and down in the column, past the
 // cells nothing is in. With Left or Right sending something, Up and Down read on as well.
 static int grid_step(const Remote *r, Key key)
@@ -959,7 +976,8 @@ static void page_key(Key key)
         while (first + count < ui.count &&
                (ui.items[first + count].action == DO_SEND || ui.items[first + count].action == DO_NEW_BUTTON))
             count++;
-        if (key == K_BACK) {
+        if (*r->keys[key]) send_key(r, layout_key(r, key), key);
+        else if (key == K_BACK) {
             if (!main_pages(r)) open_home();
             else ui.page = 0, ui.dirty = true, feel(FEEL_PRESS);
         } else if (!selects(r)) return;
@@ -978,12 +996,7 @@ static void page_key(Key key)
         if (key == K_BACK) feel(FEEL_PRESS), open_home();
         return;
     }
-    Item item = {.action = DO_SEND, .arg = remote_index(r, id)};
-    for (int i = 0; i < LAYOUTS[r->kind].count; i++)
-        if (is(LAYOUTS[r->kind].slots[i].id, id)) item.repeats = LAYOUTS[r->kind].slots[i].repeats;
-    for (int i = 0; i < ui.count; i++)
-        if (ui.items[i].id && is(ui.items[i].id, id)) item.obj = ui.items[i].obj;
-    act(&item, key, true, lv_tick_get());
+    send_key(r, id, key);
 }
 
 static bool on_remote(void) { return ui.loaded && !ui.home && !ui.skins && !teach_on() && !edit_on(); }

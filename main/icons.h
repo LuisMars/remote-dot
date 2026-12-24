@@ -12,7 +12,9 @@ const lv_image_dsc_t *kind_icon(Kind kind, bool large);   // large: for a tile w
 
 // The icons that are not a button's.
 typedef enum { ICON_PLUS, ICON_PLUS_SIGN, ICON_MINUS_SIGN, ICON_BACK, ICON_PALETTE, ICON_CHECK, ICON_MORE,
-               ICON_TAG_LARGE, ICON_BACKSPACE, ICON_COUNT } Icon;
+               ICON_TAG_LARGE, ICON_BACKSPACE,
+               ICON_UP, ICON_DOWN, ICON_LEFT, ICON_RIGHT,   // small, above a name; in Key's order
+               ICON_COUNT } Icon;
 const lv_image_dsc_t *icon(Icon which);
 
 // 1 or -1 for "Volume up" and "Volume down", whose speaker has a sign beside it; else 0.

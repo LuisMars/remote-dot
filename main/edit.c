@@ -25,7 +25,7 @@
 #define SKIP_Y  292   // Not now, below them
 
 // The rows of Edit, from the top, then what else can be tapped. A button in a list is B_FIRST and its index.
-enum { R_TEACH, R_ADD, R_NAMED, R_RENAME, R_SENDS, R_FLIP, R_LINK, R_UNLINK, R_PICK, R_RESTORE, R_DELETE, ROWS };
+enum { R_TEACH, R_ADD, R_NAMED, R_KEYS, R_RENAME, R_SENDS, R_FLIP, R_LINK, R_UNLINK, R_PICK, R_RESTORE, R_DELETE, ROWS };
 enum { E_BACK = ROWS, E_OK, E_CANCEL, E_DELETE, E_AGAIN, E_RENAME, E_REMOVE, E_MOVE, E_RETRY, E_SKIP, E_OLD, E_OTHER, B_FIRST };
 
 typedef enum {
@@ -33,10 +33,12 @@ typedef enum {
     NAMED, ONE, PICK, CONFIRM, BUSY, FAILED, RESULT, TAG_WAIT, TAG_OFFER,
     // how to add a button; one of another remote's, being chosen; those of a mix, being ticked; and a
     // named button being moved
-    ADD_HOW, COPY, TICK, MOVE
+    ADD_HOW, COPY, TICK, MOVE,
+    // what the Dot's six send, and the choice for one of them
+    KEYS, KEY_PICK
 } State;
 
-typedef enum { OP_RENAME, OP_RENAME_BUTTON, OP_SENDS, OP_FLIP, OP_DELETE_BUTTON, OP_DELETE, OP_RESTORE, OP_LINK, OP_UNLINK, OP_COPY, OP_MIX, OP_MOVE } Op;
+typedef enum { OP_RENAME, OP_RENAME_BUTTON, OP_SENDS, OP_FLIP, OP_DELETE_BUTTON, OP_DELETE, OP_RESTORE, OP_LINK, OP_UNLINK, OP_COPY, OP_MIX, OP_MOVE, OP_KEY } Op;
 
 static struct {
     State state;
@@ -45,6 +47,7 @@ static struct {
     int index;
     bool mix;                // the new remote is filled by ticking
     int place;               // where the button being moved would go, among the named ones
+    Key key;                 // the one of the Dot's a button is being chosen for
     const Remote *source;    // what is being copied
     int source_at;
     int row, cell, choice;   // the D-pad's: a row or -1, a button of a list, and Cancel or Delete
@@ -275,6 +278,10 @@ static void run(void)
         break;
     }
     case OP_MIX: fill_mix(r); break;
+    case OP_KEY:
+        memcpy(e.keys, r->keys, sizeof e.keys);
+        remote_key(r, e.key, e.value);
+        break;
     case OP_MOVE:
         e.at = place_of(r);
         remote_move(r, e.id, e.place);
@@ -311,6 +318,7 @@ static void undo(void)
     else if (e.op == OP_COPY) remote_remove(r, e.id);
     else if (e.op == OP_MIX) r->count = 0;
     else if (e.op == OP_MOVE) remote_move(r, e.id, e.at);
+    else if (e.op == OP_KEY) memcpy(r->keys, e.keys, sizeof r->keys);
     else if (e.op == OP_DELETE_BUTTON) {   // back where it was, which is where the page shows it
         memmove(&r->buttons[e.at + 1], &r->buttons[e.at], (size_t)(r->count - e.at) * sizeof r->buttons[0]);
         r->buttons[e.at] = e.removed;
@@ -508,7 +516,8 @@ void edit_answer(const Answer *a)
     else if (e.op == OP_MIX) mixed();
     else if (e.op == OP_MOVE) {
         show_moved();
-    } else if (e.op == OP_DELETE) forget(a->store.backup_kept);
+    } else if (e.op == OP_KEY) go(KEYS);
+    else if (e.op == OP_DELETE) forget(a->store.backup_kept);
     else if (e.op == OP_LINK) linked();
     else if (e.op == OP_RENAME_BUTTON) go(ONE);
     else if (e.op == OP_DELETE_BUTTON) list_or_menu(e.from == ONE ? NAMED : PICK);
@@ -592,7 +601,37 @@ static void typed(Typing t)
 // ---- input ----
 
 static bool typing(void) { return e.state >= NAME_BUTTON && e.state <= RENAME_BUTTON; }
-static bool listed(void) { return e.state == MENU || e.state == NAMED || e.state == PICK; }
+static bool listed(void) { return e.state == MENU || e.state == NAMED || e.state == PICK || e.state == KEY_PICK; }
+static int listing(int out[BUTTONS_MAX]);
+
+#define USUAL BUTTONS_MAX   // the chooser's first tile: what the key does without a choice
+
+// The button e.key has as the chooser counts them: its place in listing() from 1, or 0 for the usual.
+static int choice_of(void)
+{
+    int order[BUTTONS_MAX], n = listing(order);
+    for (int i = 0; i < n; i++)
+        if (is(e.remote->buttons[order[i]].id, e.remote->keys[e.key])) return i + 1;
+    return 0;
+}
+
+static void choose_for(Key key)
+{
+    e.key = key;
+    e.list_y = 0;
+    e.state = KEY_PICK;   // the listing is this state's
+    e.cell = choice_of();
+    screen_changed();
+}
+
+static void take_choice(const char *id)
+{
+    if (is(id, e.remote->keys[e.key])) go(KEYS);
+    else {
+        snprintf(e.value, sizeof e.value, "%s", id);
+        change(OP_KEY);
+    }
+}
 
 // Asks before deleting the button e.id names, or the remote when it is empty; or before unlinking its tags.
 static void ask(bool unlink)
@@ -611,6 +650,7 @@ static void give_up(void)
     else if (e.op == OP_COPY) go(COPY);
     else if (e.op == OP_MIX) go(TICK);
     else if (e.op == OP_MOVE) go(NAMED);
+    else if (e.op == OP_KEY) go(KEY_PICK);
     else if (e.op == OP_RENAME_BUTTON) go(ONE);
     else go(MENU);
 }
@@ -662,6 +702,7 @@ static void menu_tap(int what)
         typing_start("Remote name", e.remote->name);
         go(RENAME_REMOTE);
         break;
+    case R_KEYS: go(KEYS); break;
     case R_SENDS: change(OP_SENDS); break;
     case R_FLIP: change(OP_FLIP); break;
     case R_RESTORE: change(OP_RESTORE); break;
@@ -694,7 +735,13 @@ void edit_tap(int what)
         if (what == E_BACK) go(ONE);
         else move_to(what == B_FIRST + BUTTONS_MAX ? e.place : what - B_FIRST);
     } else if (e.state == MENU) menu_tap(what);
-    else if (e.state == NAMED || e.state == PICK) {
+    else if (e.state == KEYS) {
+        if (what == E_BACK) go(MENU);
+        else choose_for((Key)(what - B_FIRST));
+    } else if (e.state == KEY_PICK) {
+        if (what == E_BACK) go(KEYS);
+        else take_choice(what == B_FIRST + USUAL ? "" : e.remote->buttons[what - B_FIRST].id);
+    } else if (e.state == NAMED || e.state == PICK) {
         if (what == E_BACK) go(MENU);
         else if (e.state == PICK) {
             e.cell = 0;
@@ -768,7 +815,7 @@ static bool shown(int row)
             if (*e.remote->tags[i]) return true;
         return false;
     }
-    return row != R_PICK || e.remote->count > 0;
+    return (row != R_PICK && row != R_KEYS) || e.remote->count > 0;
 }
 
 // Edit and a button's screen: up and down move, blue acts. Nothing is selected to begin with.
@@ -796,7 +843,7 @@ static int listing(int out[BUTTONS_MAX])
 {
     const Layout *layout = &LAYOUTS[e.remote->kind];
     int n = 0;
-    for (int i = 0; e.state == PICK && i < layout->count; i++) {
+    for (int i = 0; e.state != NAMED && i < layout->count; i++) {
         int at = remote_index(e.remote, layout->slots[i].id);
         if (at >= 0) out[n++] = at;
     }
@@ -815,6 +862,21 @@ static void list_key(Key key)
         edit_tap(B_FIRST + order[cell]);
         if (e.state == CONFIRM) e.cell = cell;
     } else {
+        int next = e.cell + (key == K_LEFT ? -1 : key == K_RIGHT ? 1 : key == K_UP ? -2 : 2);
+        if (next >= 0 && next < n) {
+            e.cell = next;
+            screen_changed();
+        }
+    }
+}
+
+// Usual and then the buttons, two to a row.
+static void choice_key(Key key)
+{
+    int order[BUTTONS_MAX], n = listing(order) + 1;
+    if (key == K_BACK) edit_tap(E_BACK);
+    else if (key == K_ACTION) edit_tap(B_FIRST + (e.cell ? order[e.cell - 1] : USUAL));
+    else {
         int next = e.cell + (key == K_LEFT ? -1 : key == K_RIGHT ? 1 : key == K_UP ? -2 : 2);
         if (next >= 0 && next < n) {
             e.cell = next;
@@ -906,6 +968,8 @@ void edit_key(Key key)
     else if (e.state == COPY || e.state == TICK) picked(pick_key(key));
     else if (e.state == ADD_HOW) how_key(key);
     else if (e.state == MOVE) move_key(key);
+    else if (e.state == KEYS) edit_tap(B_FIRST + key);   // a press on the Dot picks its tile, red too
+    else if (e.state == KEY_PICK) choice_key(key);
     else if (e.state == ONE && movable()) quarters_key(key);
     else if (e.state == MENU || e.state == ONE) rows_key(key);
     else if (e.state == NAMED || e.state == PICK) list_key(key);
@@ -980,6 +1044,7 @@ static void menu_screen(void)
 {
     static const char *const WORDS[ROWS] = {
         [R_TEACH] = "Teach buttons",    [R_ADD] = "Add button",     [R_NAMED] = "Named buttons",
+        [R_KEYS] = "D-pad and buttons",
         [R_RENAME] = "Rename remote",   [R_PICK] = "Delete a button", [R_RESTORE] = "Restore from SD",
         [R_LINK] = "Link a tag",        [R_UNLINK] = "Unlink tags", [R_DELETE] = "Delete remote",
     };
@@ -1148,6 +1213,61 @@ static void move_screen(void)
     e.list_y = lv_obj_get_scroll_y(e.column);
 }
 
+#define ARM_W   92    // a tile of the D-pad's cross, which is as the D-pad lies
+#define ARM_H  104
+#define ARM_X   40
+#define MARK_X 340    // blue and red, above it on the Dot and beside it here
+#define MARK_W 110
+
+// The six as the Dot has them, each with what it sends.
+static void keys_screen(void)
+{
+    static const struct { int x, y, w, h; } AT[K_NONE] = {
+        [K_UP] = {ARM_X + ARM_W + 8, 68, ARM_W, ARM_H},
+        [K_DOWN] = {ARM_X + ARM_W + 8, 68 + 2 * (ARM_H + 8), ARM_W, ARM_H},
+        [K_LEFT] = {ARM_X, 68 + ARM_H + 8, ARM_W, ARM_H},
+        [K_RIGHT] = {ARM_X + 2 * (ARM_W + 8), 68 + ARM_H + 8, ARM_W, ARM_H},
+        [K_ACTION] = {MARK_X, 80, MARK_W, 144}, [K_BACK] = {MARK_X, 232, MARK_W, 144}};
+    title("D-pad and buttons");
+    for (int k = 0; k < K_NONE; k++) {
+        const char *id = e.remote->keys[k];
+        Look look = k == K_ACTION ? LOOK_BLUE : k == K_BACK ? LOOK_RED : *id ? LOOK_KEY : LOOK_QUIET;
+        lv_obj_t *o = screen_button(B_FIRST + k, look, AT[k].x, AT[k].y, AT[k].w, AT[k].h);
+        const char *says = *id ? label_of(e.remote, id) : "Usual";
+        bool arrow = k < K_ACTION;
+        lv_obj_t *name;
+        int h = name_text(o, says, &kui_font_button, AT[k].w - 8, arrow ? 2 : 4, &name);
+        if (!arrow) lv_obj_center(name);
+        else {
+            int from = (AT[k].h - 32 - 4 - h) / 2;
+            lv_obj_align(icon_on(o, icon((Icon)(ICON_UP + k))), LV_ALIGN_TOP_MID, 0, from);
+            lv_obj_align(name, LV_ALIGN_TOP_MID, 0, from + 36);
+        }
+    }
+}
+
+// Words only: Usual first, then every button. The one the key has is filled, the D-pad's choice blue.
+static void choice_screen(void)
+{
+    static const char *const TITLES[K_NONE] = {"Up sends", "Down sends", "Left sends",
+                                               "Right sends", "Blue sends", "Red sends"};
+    title(TITLES[e.key]);
+    int order[BUTTONS_MAX], n = listing(order) + 1, has = choice_of();
+    if (e.cell >= n) e.cell = n - 1;
+    e.column = screen_list(42, 2 * TILE_W + 8);
+    lv_obj_t *chosen = NULL;
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *o = screen_item(e.column, B_FIRST + (i ? order[i - 1] : USUAL), i == has ? LOOK_SOLID : LOOK_KEY,
+                                  i % 2 * (TILE_W + 8), i / 2 * (TILE_H + 8), TILE_W, TILE_H);
+        choosable(o);
+        named_face(o, i ? label_of(e.remote, e.remote->buttons[order[i - 1]].id) : "Usual", TILE_W);
+        if (i != e.cell) continue;
+        lv_obj_set_state(o, LV_STATE_CHECKED, true);
+        chosen = o;
+    }
+    scroll(e.column, e.list_y, chosen);
+}
+
 void edit_build(void)
 {
     e.column = NULL;
@@ -1183,6 +1303,8 @@ void edit_build(void)
     else if (e.state == ONE) one_screen();
     else if (e.state == ADD_HOW) how_screen();
     else if (e.state == MOVE) move_screen();
+    else if (e.state == KEYS) keys_screen();
+    else if (e.state == KEY_PICK) choice_screen();
     else if (e.state == CONFIRM) confirm_screen();
     else if (e.state == TAG_WAIT) waiting_screen();
     else if (e.state == FAILED) {

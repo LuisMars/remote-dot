@@ -3036,13 +3036,14 @@ static void test_edit_menu(void)
     boot(FINE, 1, &r);
     open_edit("TV");
     shot("edit_menu");
-    static const char *const rows[] = {"Teach buttons", "Add button", "Named buttons", "Rename remote",
+    static const char *const rows[] = {"Teach buttons", "Add button", "Named buttons", "D-pad and buttons",
+                                       "Rename remote",
                                        "Send each press", "Delete a button", "Restore from SD", "Delete remote"};
-    for (int i = 0; i < 8; i++) assert(says(rows[i]));
+    for (int i = 0; i < 9; i++) assert(says(rows[i]));
     // the D-pad walks the rows in this order, and never starts on the last one
     key(K_UP);
     shot("edit_menu_focus");
-    for (int i = 0; i < 7; i++) key(K_DOWN);
+    for (int i = 0; i < 8; i++) key(K_DOWN);
     shot("edit_menu_end");
     key(K_DOWN);
     key(K_ACTION);
@@ -4296,7 +4297,7 @@ static void test_flip_row(void)
     // the D-pad reaches it, after the send count
     go_home();
     open_edit("TV");
-    for (int i = 0; i < 5; i++) key(K_DOWN);   // Teach, Add, Rename, Send, this
+    for (int i = 0; i < 6; i++) key(K_DOWN);   // Teach, Add, Keys, Rename, Send, this
     key(K_ACTION);
     assert(last.kind == JOB_SAVE && !r->flip_mute);
     done(true);
@@ -4706,6 +4707,8 @@ static void queued_delete(void)   // behind Home's sync
     assert(last.kind == JOB_SYNC && says("One moment"));
 }
 static void add_kind(void) { tap_text("Add\nremote"); }
+static void open_keys(void) { open_menu(); tap_row("D-pad and buttons"); }
+static void open_key_list(void) { open_keys(); key(K_UP); }
 static void copy_remote(void) { open_button_name(); tap_text("From another"); }
 static void copy_button(void) { copy_remote(); tap_text("Fan"); }
 static void tick_list(void) { add_kind(); tap_text("Mix"); type_keys("all"); tap_key("Done"); }
@@ -4735,6 +4738,7 @@ static const struct { const char *name; void (*reach)(void); Mood mood; } STATES
     {"restore result", restore_result, WAITS},    {"linked", link_shown, WAITS},
     {"choose a remote", copy_remote, NEVER},      {"choose its button", copy_button, NEVER},
     {"tick list", tick_list, NEVER},
+    {"the Dot's buttons", open_keys, NEVER},      {"what one sends", open_key_list, NEVER},
     {"teach: copy from", teach_copy, NEVER},      {"teach: its button", teach_copy_keys, NEVER},
     {"add: kind", add_kind, NEVER},       {"add: name", new_name, NEVER},
     {"teaching", teach_walk, NEVER},      {"teaching one", teach_again, NEVER},
@@ -5960,6 +5964,201 @@ static void test_pair_mix(void)
     shot("mix_pairs");
 }
 
+// ---- What the Dot's own buttons send ----
+
+// The tile of the page of keys, by where it lies: 0 to 5 as Key has them.
+static lv_obj_t *key_tile(int which)
+{
+    static const int AT[K_NONE][2] = {{186, 120}, {186, 344}, {86, 232}, {286, 232}, {395, 152}, {395, 304}};
+    for (uint32_t i = 0; i < lv_obj_get_child_count(lv_screen_active()); i++) {
+        lv_obj_t *o = lv_obj_get_child(lv_screen_active(), (int32_t)i);
+        lv_area_t a;
+        lv_obj_get_coords(o, &a);
+        if (lv_obj_is_clickable(o) && a.x1 <= AT[which][0] && a.x2 >= AT[which][0] && a.y1 <= AT[which][1] &&
+            a.y2 >= AT[which][1])
+            return o;
+    }
+    printf("no tile for key %d\n", which);
+    assert(0);
+    return NULL;
+}
+
+static bool tile_says(int which, const char *text) { return find_label(key_tile(which), text) != NULL; }
+
+static void tap_key_tile(int which)
+{
+    lv_area_t a;
+    lv_obj_get_coords(key_tile(which), &a);
+    tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+}
+
+static void test_key_page(void)
+{
+    Remote *r = make(OTHER, "Sofa", "x:Netflix x:Vol_up x:Vol_down x:Info x:A_rather_long_name_here");
+    boot(FINE, 1, &r);
+    open_edit("Sofa");
+    tap_row("D-pad and buttons");
+    // the six, where they lie on the Dot, each saying its usual
+    for (int k = 0; k < K_NONE; k++) assert(tile_says(k, "Usual"));
+    assert(is_colour(key_tile(K_ACTION), skin->blue) && is_colour(key_tile(K_BACK), skin->red));
+    assert(is_colour(key_tile(K_UP), skin->quiet));
+    lv_area_t a, b;
+    lv_obj_get_coords(key_tile(K_LEFT), &a);
+    lv_obj_get_coords(key_tile(K_ACTION), &b);
+    assert(a.x2 < b.x1);
+    shot("keys_usual");
+
+    // a press on the Dot picks its tile, red and blue too
+    static const char *const titles[] = {"Up sends", "Down sends", "Left sends", "Right sends", "Blue sends", "Red sends"};
+    for (int k = 0; k < K_NONE; k++) {
+        key((Key)k);
+        assert(says(titles[k]) && says("Usual") && says("Netflix") && !jobs);
+        tap(ARROW_X, ARROW_Y);
+        assert(says("D-pad and buttons") || tile_says(K_UP, "Usual"));
+    }
+    // words only, Usual first and chosen; the D-pad moves, blue takes, red goes back
+    tap_key_tile(K_UP);
+    assert(says("Up sends"));
+    lv_obj_t *usual = lv_obj_get_parent(find_label(lv_screen_active(), "Usual"));
+    assert(lv_obj_has_state(usual, LV_STATE_CHECKED) && find_image(lv_screen_active(), icon(ICON_PLUS_SIGN)) == NULL);
+    shot("keys_choose");
+    key(K_BACK);
+    assert(tile_says(K_UP, "Usual") && !jobs);
+    key(K_UP);
+    key(K_RIGHT);   // Netflix
+    key(K_ACTION);
+    assert(last.kind == JOB_SAVE && !strcmp(r->keys[K_UP], "x:Netflix"));
+    done(false);
+    assert(says("Could not save") && !*r->keys[K_UP]);
+    tap_text("Try again");
+    done(true);
+    assert(!strcmp(r->keys[K_UP], "x:Netflix") && tile_says(K_UP, "Netflix") && is_colour(key_tile(K_UP), skin->key));
+    // the one it has is marked; taking it again saves nothing
+    int had = jobs;
+    key(K_UP);
+    assert(lv_obj_has_state(lv_obj_get_parent(find_label(lv_screen_active(), "Netflix")), LV_STATE_CHECKED));
+    key(K_ACTION);
+    assert(tile_says(K_UP, "Netflix") && jobs == had);
+    for (int k = K_DOWN; k <= K_BACK; k++) {
+        tap_key_tile(k);
+        static const char *const takes[] = {NULL, "Vol down", "Vol up", "Vol down", "A rather long name here", "Info"};
+        tap_row(takes[k]);
+        done(true);
+    }
+    shot("keys_chosen");
+    key(K_BACK);   // red picks its tile still
+    assert(says("Red sends"));
+    tap(ARROW_X, ARROW_Y);
+    tap(ARROW_X, ARROW_Y);
+    assert(says("Delete remote"));
+}
+
+static void chosen_keys(Remote *r, const char *const ids[K_NONE])
+{
+    for (int k = 0; k < K_NONE; k++) {
+        bool ok = !ids[k] || remote_key(r, (Key)k, ids[k]);
+        assert(ok);
+    }
+}
+
+static void sends(Key which, const Remote *r, const char *id)
+{
+    int had = jobs;
+    ui_key(which, true);
+    run(10);
+    ui_key(which, false);
+    assert(jobs == had + 1 && last.kind == JOB_SEND && last.signal == &remote_button((Remote *)r, id)->signal[0]);
+    answer(true);
+}
+
+static void test_chosen_keys(void)
+{
+    // on the page of named buttons: what is chosen is sent, the rest does as before
+    Remote *r = make(OTHER, "Sofa", "x:Netflix x:Vol_up x:Vol_down x:Info x:Up x:OK");
+    r->buttons[1].repeats = true;
+    chosen_keys(r, (const char *const[K_NONE]){"x:Vol up", "x:Vol down", NULL, NULL, NULL, NULL});
+    boot(FINE, 1, &r);
+    tap_text("Sofa");
+    sends(K_UP, r, "x:Vol up");
+    sends(K_DOWN, r, "x:Vol down");
+    // Left and Right read through them all while Up and Down send
+    GridCell cell[BUTTONS_MAX + 1];
+    int n = grid_cells(r, cell);
+    for (int i = 1; i < n; i++) {
+        key(K_RIGHT);
+        assert(chosen_tile(r, cell[i].at < 0 ? NULL : r->buttons[cell[i].at].id));
+    }
+    for (int i = 1; i < n; i++) key(K_LEFT);
+    sends(K_ACTION, r, "x:Netflix");
+    // held, it repeats as the button does
+    int had = jobs;
+    ui_key(K_UP, true);
+    run(200);
+    answer(true);
+    assert(jobs == had + 2);
+    ui_key(K_UP, false);
+    answer(true);
+
+    // all six taken: nothing is selected, red sends and the arrow goes back
+    r = make(OTHER, "Sofa", "x:Netflix x:Vol_up x:Vol_down x:A_rather_long_name_here x:Another_long_name_there x:OK");
+    chosen_keys(r, (const char *const[K_NONE]){"x:Vol up", "x:Vol down", "x:Netflix", "x:OK",
+                                               "x:A rather long name here", "x:Another long name there"});
+    boot(FINE, 1, &r);
+    tap_text("Sofa");
+    assert(!chosen_tile(r, "x:Netflix") && !chosen_tile(r, "x:Vol up") && !chosen_tile(r, NULL));
+    static const char *const own[] = {"x:Vol up", "x:Vol down", "x:Netflix", "x:OK", "x:A rather long name here",
+                                      "x:Another long name there"};
+    for (int k = 0; k < K_NONE; k++) sends((Key)k, r, own[k]);
+    // OK is on a key: not on the screen; and the bar says what blue and red send, cut where it must
+    assert(grid_cells(r, cell) == 6 && says("A rather") && says("Another"));
+    shot("keys_all_grid");
+    had = jobs;
+    tap(ARROW_X, ARROW_Y);
+    assert(says("Remotes") && jobs == had + 1 && last.kind == JOB_SYNC);
+    answer(true);
+
+    // blue chosen alone: there is nothing to select with it
+    r = make(OTHER, "Sofa", "x:Netflix x:Info");
+    chosen_keys(r, (const char *const[K_NONE]){NULL, NULL, NULL, NULL, "x:Info", NULL});
+    boot(FINE, 1, &r);
+    tap_text("Sofa");
+    assert(!chosen_tile(r, "x:Netflix"));
+    sends(K_ACTION, r, "x:Info");
+    had = jobs;
+    key(K_RIGHT);
+    assert(!chosen_tile(r, "x:Info") && jobs == had);
+
+    // on a layout's page: the choice comes before the usual, for every kind, and lights what is drawn
+    for (Kind kind = TV; kind <= LIGHTS; kind++) {
+        r = make(kind, "Mine", NULL);
+        const char *const first = LAYOUTS[kind].slots[0].id, *const second = LAYOUTS[kind].slots[1].id;
+        learn(r, "x:Film", 1);
+        chosen_keys(r, (const char *const[K_NONE]){"x:Film", NULL, NULL, NULL, first, second});
+        boot(FINE, 1, &r);
+        tap_text("Mine");
+        for (int page = 0; page < layout_pages(r); page++) {
+            sends(K_UP, r, "x:Film");
+            sends(K_ACTION, r, first);
+            sends(K_BACK, r, second);
+            if (layout_pages(r) > 1) tap_slot(r, page, NULL);
+        }
+        shot(kind == TV ? "keys_tv" : kind == SOUNDBAR ? "keys_soundbar" : kind == FAN ? "keys_fan" : "keys_lights");
+        // red sends, so the arrow is the way back
+        tap(ARROW_X, ARROW_Y);
+        assert(says("Remotes"));
+        answer(true);
+    }
+
+    // with the screen off, a chosen key still sends at once
+    r = make(OTHER, "Sofa", "x:Netflix");
+    chosen_keys(r, (const char *const[K_NONE]){NULL, NULL, NULL, NULL, "x:Netflix", NULL});
+    boot(FINE, 1, &r);
+    tap_text("Sofa");
+    had = jobs;
+    blue_in_the_dark();
+    assert(jobs == had + 1 && last.signal == &r->buttons[0].signal[0]);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -6071,6 +6270,8 @@ int main(int argc, char **argv)
     test_move();
     test_pair_grid();
     test_pair_mix();
+    test_key_page();
+    test_chosen_keys();
     test_up_from_page_two();
     test_copy_focus_left_behind();
     test_copies_still_tried();
