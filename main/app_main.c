@@ -289,7 +289,8 @@ static bool panel_sleep(bool off) { return kode_sys_screen_sleep(off) == KODE_OK
 static bool panel_brightness(uint8_t pct) { return kode_sys_screen_brightness(pct) == KODE_OK; }
 static void panel_dark(void) { feel(FEEL_IDLE); }
 static void panel_key(int key, bool pressed) { ui_key((Key)key, pressed); }
-static const Panel PANEL = {panel_sleep, panel_brightness, panel_dark, panel_key, ui_on_remote};
+static bool key_sends(int key) { return ui_key_sends((Key)key); }
+static const Panel PANEL = {panel_sleep, panel_brightness, panel_dark, panel_key, key_sends};
 
 static void used(Use use) { saver_use(&saver, use, lv_tick_get()); }
 

@@ -921,8 +921,8 @@ static bool fake_brightness(uint8_t pct) { note("bright", pct); return !refuse; 
 static void fake_dark(void) { note("dark", 0); }
 static void fake_ui_key(int key, bool pressed) { note(pressed ? "press" : "release", key); }
 static bool remote_shown = true;
-static bool fake_on_remote(void) { return remote_shown; }
-static const Panel FAKE = {fake_sleep, fake_brightness, fake_dark, fake_ui_key, fake_on_remote};
+static bool fake_sends(int key) { (void)key; return remote_shown; }
+static const Panel FAKE = {fake_sleep, fake_brightness, fake_dark, fake_ui_key, fake_sends};
 
 static bool said(const char *want)
 {
@@ -2557,6 +2557,17 @@ static void test_store_aside(void)
         fake_no_move(false);
         fake_bad_table(false);
     }
+    // and one put aside before is not lost to a move that then fails
+    drop(&lib);
+    fresh();
+    assert(store_save(big("Kept")).ok);
+    put_file(F(A ".old"), NEW);
+    fake_bad_table(true);
+    fake_no_move(true);
+    assert(!store_save(sample(A, "Over", 1)).ok && holds(F(A ".old"), NEW));
+    fake_no_move(false);
+    fake_bad_table(false);
+
     // a damaged one, which was read and is no remote, is still replaced
     drop(&lib);
     fresh();

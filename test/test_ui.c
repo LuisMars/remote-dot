@@ -4778,7 +4778,8 @@ static bool wake_sleep(bool off) { (void)off; return true; }
 static bool wake_brightness(uint8_t pct) { (void)pct; return true; }
 static void wake_dark(void) {}
 static void wake_key(int which, bool pressed) { ui_key((Key)which, pressed), run(10); }
-static const Panel WAKE = {wake_sleep, wake_brightness, wake_dark, wake_key, ui_on_remote};
+static bool wake_sends(int which) { return ui_key_sends((Key)which); }
+static const Panel WAKE = {wake_sleep, wake_brightness, wake_dark, wake_key, wake_sends};
 
 // Blue on a panel that is off, as the device hands it on.
 static void blue_in_the_dark(void)
@@ -4800,7 +4801,7 @@ static void test_wake_answers_nothing(void)
     for (size_t i = 0; i < sizeof STATES / sizeof STATES[0]; i++) {
         boot_tagged();
         if (STATES[i].reach) STATES[i].reach();
-        if (ui_on_remote()) continue;
+        if (ui_key_sends(K_ACTION)) continue;
         key(K_RIGHT);   // onto Delete, Unlink or whatever is there
         *before = *after = 0;
         labels(lv_screen_active(), before, sizeof before);
@@ -4812,6 +4813,20 @@ static void test_wake_answers_nothing(void)
             assert(0);
         }
     }
+    // on a remote's page only a key that sends acts in the dark: blue on "+" opens nothing
+    Remote *grid = make(OTHER, "Mix", "x:Netflix");
+    boot(FINE, 1, &grid);
+    tap_text("Mix");
+    key(K_RIGHT);
+    *before = *after = 0;
+    labels(lv_screen_active(), before, sizeof before);
+    int was = jobs;
+    blue_in_the_dark();
+    labels(lv_screen_active(), after, sizeof after);
+    assert(!strcmp(before, after) && jobs == was);
+    key(K_LEFT);
+    blue_in_the_dark();
+    assert(jobs == was + 1 && last.kind == JOB_SEND);
     // on a remote's page it sends, lit or not
     boot_tagged();
     open_tv();
@@ -5249,6 +5264,13 @@ static void test_tick_in_place(void)
     // dragged back to the top, what was ticked there still is
     lv_obj_scroll_to_y(column, 0, LV_ANIM_OFF);
     run(20);
+    // by the scrolling alone, before anything asks for it: the tile under the first name shows
+    lv_obj_t *shown = NULL;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(column); i++) {
+        lv_obj_t *o = lv_obj_get_child(column, (int32_t)i);
+        if (!lv_obj_is_hidden(o) && lv_obj_is_clickable(o) && !lv_obj_get_x(o) && lv_obj_get_y(o) == 36) shown = o;
+    }
+    assert(shown && find_label(shown, "Power"));
     lv_obj_t *first = pick_show(0);
     assert(first && lv_obj_get_user_data(column));
     shot("tick_in_place");

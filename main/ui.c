@@ -1122,7 +1122,18 @@ bool ui_working(void)
            ui.busy == JOB_RESTORE || ui.busy == JOB_LOAD;
 }
 
-bool ui_on_remote(void) { return on_remote(); }
+// As page_key would have it.
+bool ui_key_sends(Key key)
+{
+    if (!on_remote() || !current()->count) return false;
+    const Remote *r = current();
+    if (!is_grid()) return layout_key(r, key) != NULL;
+    if (*r->keys[key]) return true;
+    if (key != K_ACTION || !selects(r)) return false;
+    GridCell cell[BUTTONS_MAX + 1];
+    int n = grid_cells(r, cell);
+    return ui.cell < n && cell[ui.cell].at >= 0;
+}
 
 bool ui_teaching(void) { return teach_on() || (edit_on() && edit_awaits_tag()); }
 

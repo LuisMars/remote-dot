@@ -31,7 +31,8 @@ static bool panel_sleep(bool off) { asleep = off; return true; }
 static bool panel_brightness(uint8_t percent) { level = percent; return true; }
 static void panel_dark(void) { feel(FEEL_IDLE); }
 static void panel_key(int key, bool pressed) { ui_key((Key)key, pressed); }
-static const Panel PANEL = {panel_sleep, panel_brightness, panel_dark, panel_key, ui_on_remote};
+static bool key_sends(int key) { return ui_key_sends((Key)key); }
+static const Panel PANEL = {panel_sleep, panel_brightness, panel_dark, panel_key, key_sends};
 
 // An NEC frame for code. A valid one carries the command's inverse, so it proves itself in one press.
 static uint32_t frame(uint16_t *us, uint8_t code, bool valid)

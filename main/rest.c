@@ -85,8 +85,8 @@ bool saver_touch(Saver *s, bool pressed, uint32_t now_ms)
 void saver_key(Saver *s, int key, bool pressed, uint32_t now_ms)
 {
     // First, so that a press is never held back by the screen. But one on a panel that is off can only wake
-    // it, unless a remote's page is shown: nobody can see what else it would answer.
-    if (!pressed || !s->off || s->panel->on_remote()) s->panel->key(key, pressed);
+    // it, unless it sends: nobody can see what else it would answer.
+    if (!pressed || !s->off || s->panel->sends(key)) s->panel->key(key, pressed);
     if (!pressed) {
         s->keys &= ~(1u << key);
         return;

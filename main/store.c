@@ -66,13 +66,22 @@ static bool reads_back(const char *path, const void *data, uint32_t len)
 }
 
 // Out of the way but kept, under the one other name a remote has, which the scan passes by. It takes the
-// place of one put there before.
+// place of one put there before, which goes only once that has worked.
 static bool put_aside(const char *dir, const char *file, const char *path)
 {
-    char old[PATH_MAX_LEN];
+    char old[PATH_MAX_LEN], before[PATH_MAX_LEN];
     path_of(old, dir, file, "old");
-    kode_file_delete(old);
-    return kode_file_move(path, old);
+    path_of(before, dir, file, "bak");
+    if (there(old) != ABSENT) {   // a move does not replace
+        kode_file_delete(before);
+        if (!kode_file_move(old, before)) return false;
+    }
+    if (!kode_file_move(path, old)) {
+        kode_file_move(before, old);
+        return false;
+    }
+    kode_file_delete(before);
+    return true;
 }
 
 // Replaces <file>.txt in dir. scratch is overwritten.
