@@ -40,4 +40,10 @@ void ui_answer(const Answer *answer);
 void ui_motion(Motion what);   // the Dot was laid on its face or turned back
 bool ui_wants_motion(void);    // whether the accelerometer is worth reading
 void ui_tag(const char *tag);  // an NFC tag came near
+// For saving the screen.
+bool ui_working(void);                 // a signal is going out, a button is held or something is being saved
+bool ui_teaching(void);                // waiting for a remote or a tag
+bool ui_muted(void);                   // laid face down it muted, and has not been turned back
+bool ui_has_tags(void);                // some remote opens with a tag
+bool ui_knows_tag(const char *tag);
 void ui_skin(int index);    // in use at once, and stored when the worker is free

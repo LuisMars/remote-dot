@@ -4064,6 +4064,70 @@ static void test_tag_unlink(void)
     assert(says("Edit TV") && !says("Unlink") && !*r->tags[0] && !*r->tags[1]);
 }
 
+// ---- Saving the screen: what the UI says about itself ----
+
+static void test_working(void)
+{
+    boot_tagged();
+    assert(!ui_working() && !ui_teaching() && ui_has_tags() && ui_knows_tag(TAG_A) && !ui_knows_tag(TAG_C));
+    tap_text("TV");
+    jobs = 0;
+    tap_slot(tagged_tv, 0, "power");
+    assert(ui_working());
+    sent();
+    assert(!ui_working());
+
+    // held for two minutes, between sends as well
+    Spot s = spot(tagged_tv, 0, "vol_up");
+    touch(s.x, s.y, true);
+    run(200);
+    for (int i = 0; i < 200; i++) {
+        assert(ui_working());
+        sent();
+        run(600);
+        assert(ui_working());
+    }
+    touch(s.x, s.y, false);
+    sent();
+    assert(!ui_working());
+
+    // a save, and waiting for a tag or a remote
+    open_edit("TV");
+    tap_row("Send each press");
+    assert(ui_working());
+    done(true);
+    tap_row("Link a tag");
+    assert(!ui_working() && ui_teaching());
+    key(K_BACK);
+    assert(!ui_teaching());
+    tap_row("Teach buttons");
+    assert(ui_teaching() && !ui_working());
+
+    // muted until turned back
+    Remote *r = flipping();
+    assert(!ui_muted() && !ui_has_tags());
+    turn_over(MOTION_FACE_DOWN);
+    sent();
+    assert(ui_muted());
+    turn_over(MOTION_FACE_UP);
+    sent();
+    assert(!ui_muted());
+    (void)r;
+
+    // a notice that ends while the screen is off is gone when it wakes: the clock does not need the screen
+    r = make(TV, "TV", "power");
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    tap_slot(r, 0, "power");
+    answer(false);
+    assert(says("Not sent"));
+    for (int i = 0; i < 400; i++) {
+        lv_tick_inc(10);
+        ui_tick();
+    }
+    assert(!says("Not sent"));
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -4151,6 +4215,7 @@ int main(int argc, char **argv)
     test_tag_offer_full();
     test_tag_link();
     test_tag_unlink();
+    test_working();
 
     puts("UI tests passed");
     lv_deinit();

@@ -9,6 +9,7 @@
 #include "motion.h"
 #include "kode.h"
 #include "remote.h"
+#include "rest.h"
 #include "chime.h"
 #include "store.h"
 
@@ -572,6 +573,66 @@ static void test_motion(void)
     m = (MotionState){0};
     now = UINT32_MAX - 200;
     assert(!hold(&m, &now, 100, 0, 0, 1) && hold(&m, &now, 800, 0, 0, -1) == MOTION_FACE_DOWN);
+}
+
+static void test_rest(void)
+{
+    Rest r = {0};
+    assert(rest_step(&r, false, false, 14999) == GLASS_FULL);
+    assert(rest_step(&r, false, false, 15000) == GLASS_DIM);
+    assert(rest_step(&r, false, false, 59999) == GLASS_DIM);
+    assert(rest_step(&r, false, false, 60000) == GLASS_OFF);
+    assert(rest_step(&r, false, false, 9000000) == GLASS_OFF);
+
+    // a key on a dark screen goes on, and wakes it dimmed; the next one brightens it
+    assert(rest_use(&r, USE_KEY, 100000) && r.glass == GLASS_DIM);
+    assert(rest_step(&r, false, false, 100000) == GLASS_DIM);
+    assert(rest_use(&r, USE_KEY, 100500) && r.glass == GLASS_FULL);
+    // left alone after one key, it goes dark again in a minute
+    rest_step(&r, false, false, 200000);
+    rest_use(&r, USE_KEY, 200000);
+    assert(rest_step(&r, false, false, 259999) == GLASS_DIM && rest_step(&r, false, false, 260000) == GLASS_OFF);
+
+    // a touch on a dark screen only wakes it, all the while the finger stays
+    assert(!rest_use(&r, USE_TOUCH, 300000) && r.glass == GLASS_FULL);
+    assert(!rest_use(&r, USE_TOUCH, 300100) && !rest_use(&r, USE_TOUCH, 302000));
+    assert(!rest_lift(&r, 302100));
+    assert(rest_use(&r, USE_TOUCH, 302200) && rest_lift(&r, 302300));
+
+    // on a dimmed one it works as usual
+    assert(rest_step(&r, false, false, 302300 + 15000) == GLASS_DIM);
+    assert(rest_use(&r, USE_TOUCH, 320000) && r.glass == GLASS_FULL);
+    assert(rest_lift(&r, 320100));
+
+    // the count starts again when the finger leaves
+    assert(rest_use(&r, USE_TOUCH, 400000) && rest_lift(&r, 420000));
+    assert(rest_step(&r, false, false, 434999) == GLASS_FULL);
+
+    // picking it up and a tag wake it fully
+    for (Use use = USE_MOVE; use <= USE_TAG; use++) {
+        assert(rest_step(&r, false, false, r.used_ms + 60000) == GLASS_OFF);
+        assert(rest_use(&r, use, r.used_ms + 70000) && r.glass == GLASS_FULL);
+    }
+
+    // busy, as while volume is held for two minutes, it never dims
+    uint32_t now = r.used_ms;
+    for (int i = 0; i < 1200; i++) assert(rest_step(&r, true, false, now += 100) == GLASS_FULL);
+    assert(rest_step(&r, false, false, now + 14999) == GLASS_FULL && rest_step(&r, false, false, now + 15000) == GLASS_DIM);
+    // and work does not brighten a screen
+    assert(rest_step(&r, true, false, now + 20000) == GLASS_DIM);
+
+    // teaching dims late, and never turns off
+    r = (Rest){0};
+    assert(rest_step(&r, false, true, 59999) == GLASS_FULL);
+    assert(rest_step(&r, false, true, 60000) == GLASS_DIM);
+    assert(rest_step(&r, false, true, 900000) == GLASS_DIM);
+
+    // the millisecond clock wraps
+    r = (Rest){0};
+    rest_use(&r, USE_MOVE, UINT32_MAX - 1000);
+    assert(rest_step(&r, false, false, 13998) == GLASS_FULL);
+    assert(rest_step(&r, false, false, 13999) == GLASS_DIM);
+    assert(rest_step(&r, false, false, 59000) == GLASS_OFF);
 }
 
 static void test_hostile(void)
@@ -1695,6 +1756,7 @@ int main(void)
     test_flip_and_tag_files();
     test_tag_scan();
     test_motion();
+    test_rest();
     test_buttons();
     test_slots();
     test_layouts();

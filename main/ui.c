@@ -1033,6 +1033,34 @@ void ui_motion(Motion what)
 
 bool ui_wants_motion(void) { return ui.flip.remote || (on_remote() && flip_button(current()) >= 0); }
 
+// ---- for saving the screen ----
+
+bool ui_working(void)
+{
+    // not a sync, which goes on by itself, nor a listen, which is teaching's
+    return ui.send.held || ui.waiting.on || ui.busy == JOB_SEND || ui.busy == JOB_SAVE || ui.busy == JOB_DELETE ||
+           ui.busy == JOB_RESTORE || ui.busy == JOB_LOAD;
+}
+
+bool ui_teaching(void) { return teach_on() || (edit_on() && edit_awaits_tag()); }
+
+bool ui_muted(void) { return ui.flip.remote != NULL; }
+
+bool ui_has_tags(void)
+{
+    for (int i = 0; i < ui.library.count; i++)
+        for (int j = 0; j < TAGS_MAX; j++)
+            if (*ui.library.items[i]->tags[j]) return true;
+    return false;
+}
+
+bool ui_knows_tag(const char *tag)
+{
+    for (int i = 0; i < ui.library.count; i++)
+        if (remote_linked(ui.library.items[i], tag)) return true;
+    return false;
+}
+
 void ui_key(Key key, bool pressed)
 {
     if (key >= K_NONE) return;
