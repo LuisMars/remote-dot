@@ -2,14 +2,16 @@
 
 Turn a Kode Dot into the remote for your TV, soundbar, fan and lights. Hold it sideways, teach it each button from your old remote, and use it.
 
-**In development.** Teaching, sending, editing and saving work. TV buttons have been taught and replayed on a real Dot.
+Tried on a real Dot with one TV so far. The layouts for soundbars, fans and lights, NFC tags and muting face down have only been tested in the simulator.
 
 ## What it does
 
 - **Learns your buttons.** The app shows the layout for your device with one button lit. Press that button on your old remote and the next one lights up. Remotes that repeat or check their own signal need a single press. Others need two or three.
 - **Adapts to what you teach.** Only taught buttons appear, and they grow to fill the screen. Less-used ones move to a second page when they do not fit.
 - **Uses the real buttons.** On a TV, the D-pad sends the arrows, blue sends OK and red sends Back. Without arrows, the D-pad changes volume and channel.
-- **Takes extra buttons.** Name any other button with the on-screen keyboard and teach it.
+- **Takes extra buttons.** Name any other button with the on-screen keyboard and teach it, then put your buttons in the order you like.
+- **Mixes remotes.** Build one remote with buttons from several others, or copy a single button, such as the soundbar's volume, into your TV.
+- **Comes in ten themes.** Five dark and five light, from the palette on the first screen.
 - **Opens with a tag.** Link an NFC tag to a remote, then touch it with the upper back of the Dot.
 - **Mutes face down.** If you turn it on for a remote, laying the Dot on its face sends Mute, and turning it back sends Mute again.
 - **Saves its screen.** It dims after 15 seconds unused and turns off after a minute. A button still sends at once, and a touch or picking the Dot up wakes it.
