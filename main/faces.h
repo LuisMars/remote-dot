@@ -3,6 +3,7 @@
 #pragma once
 
 #include "app.h"
+#include "icons.h"
 #include "kui_glyphs.h"
 #include "lvgl.h"
 #include <string.h>
@@ -22,8 +23,6 @@ LV_FONT_DECLARE(kui_font_button)
 
 static inline bool is(const char *a, const char *b) { return !strcmp(a, b); }
 
-void faces_init(void);   // draws the icons the kit does not have; call before anything else here
-const lv_image_dsc_t *kind_icon(Kind kind);
 lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h);
 void fill(lv_obj_t *o, uint32_t colour, int radius);
 lv_obj_t *text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width);
@@ -31,10 +30,14 @@ lv_obj_t *text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width
 int name_text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width, int lines, lv_obj_t **out);
 // Text on the page, centred on (x, y).
 lv_obj_t *words(const char *s, const lv_font_t *font, uint32_t colour, int x, int y, int width);
-lv_obj_t *image(lv_obj_t *parent, const lv_image_dsc_t *source, uint32_t colour, uint32_t pressed);
 // A button's icon or word in its middle.
-void put_icon(lv_obj_t *o, const lv_image_dsc_t *source, uint32_t colour);
+void put_icon(lv_obj_t *o, const lv_image_dsc_t *source);
 void put_word(lv_obj_t *o, const char *s, const lv_font_t *font);
+// An icon above its word in the middle of a button.
+void icon_word(lv_obj_t *o, const lv_image_dsc_t *source, const char *word, const lv_font_t *font);
+void more_face(lv_obj_t *o);   // for the button that opens the next page
+// A button named in at most two lines, or in one under the icon its name has.
+void named_face(lv_obj_t *o, const char *id, const char *name, int width);
 // The quantity a rocker changes, or NULL; up is its top half.
 const char *rocker(const char *id, bool *up);
 // The end of a rocker that meets its other half is squared off, so the two read as one control.

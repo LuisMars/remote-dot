@@ -1,83 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "faces.h"
-#include <math.h>
-#include <stdio.h>
-
-// ---- icons the kit does not have, drawn once ----
-
-enum { ICON_W = 48, ICON_H = 44 };
-static uint8_t tv_pixels[ICON_W * ICON_H], fan_pixels[ICON_W * ICON_H], keys_pixels[ICON_W * ICON_H];
-static uint8_t rewind_pixels[ICON_W * ICON_H], forward_pixels[ICON_W * ICON_H];
-
-static bool in_box(float x, float y, float half_w, float half_h, float r)
-{
-    float dx = fabsf(x) - (half_w - r), dy = fabsf(y) - (half_h - r);
-    dx = dx > 0 ? dx : 0;
-    dy = dy > 0 ? dy : 0;
-    return fabsf(x) <= half_w && fabsf(y) <= half_h && dx * dx + dy * dy <= r * r;
-}
-
-static bool tv_shape(float x, float y)   // from the middle
-{
-    bool screen = in_box(x, y + 5, 23, 16, 6) && !in_box(x, y + 5, 19, 12, 2);
-    return screen || in_box(x, y - 17, 12, 2, 2);
-}
-
-static bool fan_shape(float x, float y)
-{
-    float r = sqrtf(x * x + y * y);
-    float blade = cosf(1.5f * atan2f(y, x) + .6f * r / 21);
-    return r < 4 || (r > 7 && r < 21 * powf(fabsf(blade), .7f));
-}
-
-static bool keys_shape(float x, float y)   // four keys
-{
-    float dx = fabsf(x) - 10, dy = fabsf(y) - 10;
-    return in_box(dx, dy, 8, 8, 4) && !in_box(dx, dy, 4, 4, 1);
-}
-
-// Two triangles to the right, each the size and roundness of the play in play/pause beside them.
-static bool forward_shape(float x, float y)
-{
-    const float wide = 23, tall = 16, round = 3;   // tall: half of the height
-    for (float left = -wide; left < wide; left += wide) {
-        // inside the triangle drawn in by the rounding, or within that of its edge
-        float u = x - left, v = fabsf(y);
-        float slope = tall / wide, length = sqrtf(1 + slope * slope);
-        float past_back = round - u, past_side = (v - (tall - slope * u)) / length + round;
-        float dx = past_back > 0 ? past_back : 0, dy = past_side > 0 ? past_side : 0;
-        if (u >= 0 && u <= wide && dx * dx + dy * dy <= round * round) return true;
-    }
-    return false;
-}
-
-static bool rewind_shape(float x, float y) { return forward_shape(-x, y); }
-
-static void draw_icon(uint8_t *pixels, bool (*shape)(float, float))
-{
-    for (int y = 0; y < ICON_H; y++)
-        for (int x = 0; x < ICON_W; x++) {
-            int hit = 0;
-            for (int i = 0; i < 16; i++)
-                hit += shape(x + (i % 4 + .5f) / 4 - ICON_W / 2.f, y + (i / 4 + .5f) / 4 - ICON_H / 2.f);
-            pixels[y * ICON_W + x] = (uint8_t)(hit * 255 / 16);
-        }
-}
-
-#define ICON(bytes) {.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8, .w = ICON_W, \
-                               .h = ICON_H, .stride = ICON_W}, .data_size = sizeof bytes, .data = bytes}
-static const lv_image_dsc_t tv_icon = ICON(tv_pixels), fan_icon = ICON(fan_pixels);
-static const lv_image_dsc_t keys_icon = ICON(keys_pixels);
-static const lv_image_dsc_t rewind_icon = ICON(rewind_pixels), forward_icon = ICON(forward_pixels);
-
-const lv_image_dsc_t *kind_icon(Kind kind)
-{
-    static const lv_image_dsc_t *const icons[KIND_COUNT] = {
-        [TV] = &tv_icon, [SOUNDBAR] = &kui_glyph_spk2_40, [FAN] = &fan_icon,
-        [LIGHTS] = &kui_glyph_sun3_40, [OTHER] = &keys_icon,
-    };
-    return icons[kind];
-}
 
 lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h)
 {
@@ -127,24 +49,46 @@ lv_obj_t *words(const char *s, const lv_font_t *font, uint32_t colour, int x, in
     return o;
 }
 
-lv_obj_t *image(lv_obj_t *parent, const lv_image_dsc_t *source, uint32_t colour, uint32_t pressed)
+void put_icon(lv_obj_t *o, const lv_image_dsc_t *source)
 {
-    lv_obj_t *o = lv_image_create(parent);
-    lv_image_set_src(o, source);
-    lv_obj_set_style_image_recolor(o, lv_color_hex(colour), 0);
-    lv_obj_set_style_image_recolor(o, lv_color_hex(pressed), LV_STATE_PRESSED);
-    lv_obj_set_style_image_recolor_opa(o, LV_OPA_COVER, 0);
-    return o;
-}
-
-void put_icon(lv_obj_t *o, const lv_image_dsc_t *source, uint32_t colour)
-{
-    lv_obj_center(image(o, source, colour, INK));
+    lv_obj_center(icon_on(o, source));
 }
 
 void put_word(lv_obj_t *o, const char *s, const lv_font_t *font)
 {
     lv_obj_center(text(o, s, font, LV_SIZE_CONTENT));
+}
+
+#define ICON_GAP 2
+
+static void offset(lv_obj_t *o, int x, int y) { lv_obj_align(o, LV_ALIGN_CENTER, x, y); }
+
+void icon_word(lv_obj_t *o, const lv_image_dsc_t *source, const char *word, const lv_font_t *font)
+{
+    int high = (int)source->header.h, line = lv_font_get_line_height(font);
+    offset(icon_on(o, source), 0, -(line + ICON_GAP) / 2);
+    offset(text(o, word, font, LV_SIZE_CONTENT), 0, (high + ICON_GAP) / 2);
+}
+
+void more_face(lv_obj_t *o) { icon_word(o, icon(ICON_MORE), "More", &kui_font_button); }
+
+void named_face(lv_obj_t *o, const char *id, const char *name, int width)
+{
+    bool alone;
+    const lv_image_dsc_t *source = icon_for(id, name, &alone);
+    lv_obj_t *label;
+    int height = name_text(o, name, &kui_font_button, width - 20, source ? 1 : 2, &label);
+    if (!source) {
+        lv_obj_center(label);
+        return;
+    }
+    lv_obj_t *picture = icon_on(o, source);
+    offset(picture, 0, -(height + ICON_GAP) / 2);
+    offset(label, 0, ((int)source->header.h + ICON_GAP) / 2);
+    static const uint32_t COLOURS[] = {[DOT_RED] = COLOR_RED, [DOT_GREEN] = 0x3DB45A, [DOT_YELLOW] = 0xE8C21E,
+                                       [DOT_BLUE] = COLOR_BLUE};
+    Dot dot = icon_dot(name);
+    if (dot != DOT_NONE) fill(box(picture, 9, 9, 22, 22), COLOURS[dot], LV_RADIUS_CIRCLE);
 }
 
 // ---- the faces of a remote's buttons ----
@@ -176,36 +120,42 @@ void square_end(lv_event_t *e)
     lv_draw_rect(lv_event_get_layer(e), &rect, &a);
 }
 
+#define ICON_WORD_H 68    // the height an icon needs to keep its word under it
+#define ROCKER_TALL 124   // and half a rocker to have its sign under both
+
 void face(lv_obj_t *o, const Slot *slot)
 {
-    static const struct { const char *id, *symbol; } SYMBOLS[] = {
-        {"up", LV_SYMBOL_UP},       {"down", LV_SYMBOL_DOWN},  {"left", LV_SYMBOL_LEFT},
-        {"right", LV_SYMBOL_RIGHT}, {"home", LV_SYMBOL_HOME},  {"play", LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE},
-        {"pause", LV_SYMBOL_PAUSE},
-    };
-    const char *id = slot->id;
-    bool up;
-    const char *quantity = rocker(id, &up);
-    if (quantity) {
-        // a short box, as on a teaching key with its wave under it, gets a smaller sign
-        bool low = lv_obj_get_style_height(o, 0) < 100;
-        lv_obj_align(text(o, quantity, &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, low ? -20 : -26);
-        lv_obj_align(text(o, up ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS,
-                          low ? &lv_font_montserrat_32 : &lv_font_montserrat_48, LV_SIZE_CONTENT),
-                     LV_ALIGN_CENTER, 0, low ? 10 : 17);
+    int high = lv_obj_get_style_height(o, 0), wide = lv_obj_get_style_width(o, 0);
+    bool alone, up;
+    const lv_image_dsc_t *source = icon_for(slot->id, slot->label, &alone);
+    const char *quantity = rocker(slot->id, &up);
+    const lv_font_t *font = &kui_font_button;
+    if (quantity && high >= ROCKER_TALL) {
+        offset(icon_on(o, source), 0, -42);
+        offset(text(o, quantity, font, LV_SIZE_CONTENT), 0, -8);
+        offset(icon_on(o, icon(up ? ICON_PLUS_SIGN : ICON_MINUS_SIGN)), 0, 32);
         return;
     }
-    if (is(id, "power")) { put_icon(o, &kui_glyph_power_40, lv_color_to_u32(lv_obj_get_style_text_color(o, 0))); return; }
-    if (is(id, "mute")) { put_icon(o, &kui_glyph_spk0_40, lv_color_to_u32(lv_obj_get_style_text_color(o, 0))); return; }
-    if (is(id, "rewind") || is(id, "forward")) {
-        put_icon(o, is(id, "rewind") ? &rewind_icon : &forward_icon,
-                 lv_color_to_u32(lv_obj_get_style_text_color(o, 0)));
+    if (quantity) {   // the sign beside the icon, and the word under the two where there is room
+        bool word = high >= ICON_WORD_H;
+        offset(icon_on(o, source), -17, word ? -14 : 0);
+        offset(icon_on(o, icon(up ? ICON_PLUS_SMALL : ICON_MINUS_SMALL)), 21, word ? -14 : 0);
+        if (word) offset(text(o, quantity, font, LV_SIZE_CONTENT), 0, 20);
         return;
     }
-    for (size_t i = 0; i < sizeof SYMBOLS / sizeof SYMBOLS[0]; i++)
-        if (is(id, SYMBOLS[i].id)) { put_word(o, SYMBOLS[i].symbol, &lv_font_montserrat_32); return; }
-    if (!strncmp(id, "speed_", 6)) put_word(o, id + 6, &kui_font_title);
-    else put_word(o, is(id, "warmer") ? "Warm" : is(id, "cooler") ? "Cool" : slot->label, &kui_font_button);
+    const char *word = is(slot->id, "warmer") ? "Warm" : is(slot->id, "cooler") ? "Cool"
+                     : !strncmp(slot->id, "speed_", 6) ? slot->id + 6 : slot->label;
+    if (!source) {
+        put_word(o, word, font);
+        return;
+    }
+    lv_point_t size;
+    lv_text_get_size(&size, word, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    bool room = high >= ICON_WORD_H && size.x <= wide - 8;
+    // a number or "OK" says more than its icon, where only one of them fits
+    if (!alone && !room && (is(slot->id, "ok") || !strncmp(slot->id, "speed_", 6))) put_word(o, word, font);
+    else if (alone || !room) put_icon(o, source);
+    else icon_word(o, source, word, font);
 }
 
 int find(const Placed *p, int n, const char *id)
@@ -255,11 +205,3 @@ void focusable(lv_obj_t *o)
     lv_obj_set_style_pad_all(o, 0, LV_STATE_CHECKED);
 }
 
-void faces_init(void)
-{
-    draw_icon(tv_pixels, tv_shape);
-    draw_icon(fan_pixels, fan_shape);
-    draw_icon(keys_pixels, keys_shape);
-    draw_icon(forward_pixels, forward_shape);
-    draw_icon(rewind_pixels, rewind_shape);
-}

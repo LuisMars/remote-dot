@@ -60,7 +60,7 @@ static struct {
     Feel lamp;           // what the LED last showed
     int cue;             // a Feel to play once the screen has changed, or -1
     uint32_t quiet;      // until then, FEEL_WAITING would cut a cue short
-    lv_obj_t *prompt, *wave, *name, *other;   // other: the button that sends the same, when the bar cannot say
+    lv_obj_t *prompt, *wave, *name, *other, *picture;  // other: the button that sends the same, when the bar cannot say
     bool ready;          // ir_ready() as the screen last showed it
 } t;
 
@@ -790,7 +790,9 @@ static void slot_button(int step)
     }
     // the face sits higher when there is a wave under it
     int rim = !is_lit && !known ? 2 : 0;   // a border moves what is inside it
-    lv_obj_t *front = box(o, -rim, -rim, p->w, p->h - (rim ? 14 : 24));
+    // above the wave, which is taller when lit
+    int under = is_lit || step == t.echo_step ? p->h > 120 ? 48 : 40 : 30;
+    lv_obj_t *front = box(o, -rim, -rim, p->w, p->h - under);
     lv_obj_set_state_trickle(front, true);   // so that icons turn dark with their button
     face(front, t.walk[step].slot);
     if (!is_lit && !known) return;
@@ -881,7 +883,11 @@ static void show_other(void)
     char like[LABEL_MAX + 8] = "";
     if (on) snprintf(like, sizeof like, "like %s", t.same);
     lv_label_set_text(t.other, like);
-    lv_obj_align(t.name, on ? LV_ALIGN_TOP_MID : LV_ALIGN_CENTER, 0, on ? 6 : 0);
+    if (t.picture) {   // the other name takes the icon's room
+        lv_obj_set_hidden(t.picture, on);
+        lv_obj_align(t.picture, LV_ALIGN_CENTER, 0, -22);
+    }
+    lv_obj_align(t.name, on ? LV_ALIGN_TOP_MID : LV_ALIGN_CENTER, 0, on ? 6 : t.picture ? 26 : 0);
 }
 
 // The same screen with news in it, so that a finger on it is not let down.
@@ -909,7 +915,10 @@ static void named_button(void)
     const Placed *p = &t.walk[0].at;
     lv_obj_t *o = screen_button(0, LOOK_ACTION, p->x, p->y, p->w, p->h);
     lv_obj_t *front = box(o, 0, 0, p->w, p->h - 46);
-    name_text(front, t.named.label, &kui_font_title, p->w - 40, 2, &t.name);
+    bool alone;
+    const lv_image_dsc_t *source = icon_for(t.id, t.named.label, &alone);
+    t.picture = source ? icon_on(front, source) : NULL;
+    name_text(front, t.named.label, &kui_font_title, p->w - 40, source ? 1 : 2, &t.name);
     t.other = text(front, "", &kui_font_button, p->w - 24);
     lv_label_set_long_mode(t.other, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_height(t.other, 2 * lv_font_get_line_height(&kui_font_button));
@@ -932,8 +941,7 @@ static void finished_screen(void)
     words(n ? count : "No buttons learned", &kui_font_title, TEXT, 251, 114, 420);
     lv_obj_t *finish = word_button(W_DONE, LOOK_BLUE, "Finish", 63, 164, 184, 120);
     lv_obj_t *add = screen_button(W_ADD, LOOK_KEY, 255, 164, 184, 120);
-    lv_obj_align(text(add, LV_SYMBOL_PLUS, &lv_font_montserrat_32, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -18);
-    lv_obj_align(text(add, "Add button", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 24);
+    icon_word(add, icon(ICON_ADD), "Add button", &kui_font_button);
     lv_obj_t *all[] = {finish, add, word_button(W_SHOW, LOOK_KEY, "Show buttons", 101, 296, 300, 88)};
     for (int i = 0; i < 3; i++) {
         focusable(all[i]);
@@ -956,7 +964,8 @@ static void walk_screen(void)
         if (t.walk[i].page == t.page) slot_button(i);
     const Placed *p = &t.skip[t.page];
     const char *word = t.lit >= 0 ? "Skip" : pages() > 1 ? "More" : "Finish";   // the arrow is Done
-    word_button(W_SKIP, LOOK_BLUE, word, p->x, p->y, p->w, p->h);
+    if (is(word, "More")) more_face(screen_button(W_SKIP, LOOK_BLUE, p->x, p->y, p->w, p->h));
+    else word_button(W_SKIP, LOOK_BLUE, word, p->x, p->y, p->w, p->h);
 }
 
 static void choose_screen(void)
@@ -967,7 +976,7 @@ static void choose_screen(void)
         lv_obj_t *o = i == OTHER ? screen_button(W_KIND + i, LOOK_KEY, 362, 68, 100, 318)
                                  : screen_button(W_KIND + i, LOOK_KEY, 40 + i % 2 * 161, 68 + i / 2 * 163, 153, 155);
         focusable(o);
-        lv_obj_align(image(o, kind_icon((Kind)i), TEXT, INK), LV_ALIGN_CENTER, 0, -20);
+        lv_obj_align(icon_on(o, kind_icon((Kind)i)), LV_ALIGN_CENTER, 0, -22);
         lv_obj_align(text(o, LAYOUTS[i].name, &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
         lv_obj_set_state(o, LV_STATE_CHECKED, i == t.choice);
     }
@@ -975,7 +984,7 @@ static void choose_screen(void)
 
 void teach_build(void)
 {
-    t.prompt = t.wave = t.echo_wave = t.name = t.other = NULL;
+    t.prompt = t.wave = t.echo_wave = t.name = t.other = t.picture = NULL;
     char name[64];
     const char *test = t.phase >= AIM ? about(name, sizeof name, "Test", "Test the button") : "";
     switch (t.phase) {
@@ -1020,7 +1029,7 @@ void teach_build(void)
         word_button(W_YES, LOOK_BLUE, "Yes", 63, 164, 184, 120);
         word_button(W_NO, LOOK_RED, "No", 255, 164, 184, 120);
         lv_obj_t *again = screen_button(W_AGAIN, LOOK_KEY, 101, 296, 300, 88);
-        lv_obj_align(text(again, LV_SYMBOL_UP, &lv_font_montserrat_32, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 48, 0);
+        lv_obj_align(icon_on(again, icon(ICON_UP)), LV_ALIGN_LEFT_MID, 40, 0);
         lv_obj_align(text(again, "Send again", &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 96, 0);
         break;
     case OFFER:

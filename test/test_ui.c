@@ -2,6 +2,7 @@
 // The real UI on a native LVGL display. submit() records the job and the test supplies answers.
 #include "app.h"
 #include "faces.h"
+#include "icons.h"
 #include "typing.h"
 #include "dot_keyboard.h"
 #include "lvgl.h"
@@ -1684,7 +1685,7 @@ static void test_save_failed(void)
     assert(library->count == 1 && r->count == 1 && remote_button(r, "vol_up"));
 }
 
-// The button goes on being held: the TV remote repeats all of its signal every 210 ms.
+// The button goes on being held: a TV remote that repeats all of its signal every 210 ms.
 static void hold_on(uint8_t code, bool valid, int frames)
 {
     for (int i = 0; i < frames; i++) {
@@ -1983,7 +1984,7 @@ static void test_kept_and_named(void)
     assert(!strcmp(last.remote->name, "TV"));
 }
 
-// The TV remote: a press is three copies of 51 durations.
+// A TV remote where a press is three copies of 51 durations.
 static Signal tv(uint32_t code)
 {
     Signal s = {0};
@@ -3067,11 +3068,46 @@ static void test_playback_icons(void)
         lv_obj_set_style_text_color(keys[i], lv_color_hex(TEXT), 0);
         face(keys[i], &slots[i]);
     }
-    assert(lv_obj_check_type(lv_obj_get_child(keys[0], 0), &lv_image_class));
-    assert(lv_obj_check_type(lv_obj_get_child(keys[2], 0), &lv_image_class));
-    assert(!strcmp(lv_label_get_text(lv_obj_get_child(keys[3], 0)), LV_SYMBOL_PAUSE));
+    for (int i = 0; i < 4; i++) assert(lv_obj_check_type(lv_obj_get_child(keys[i], 0), &lv_image_class));
     usable("playback_icons");
     capture("playback_icons");
+}
+
+// ---- Icons ----
+
+static void test_icons(void)
+{
+    static const char *const universal[] = {"power", "mute", "home", "play", "pause", "rewind", "forward", "up",
+                                            "down", "left", "right", "back"};
+    for (int k = 0; k < KIND_COUNT; k++)
+        for (int i = 0; i < LAYOUTS[k].count; i++) {
+            const Slot *slot = &LAYOUTS[k].slots[i];
+            bool alone, expected = false;
+            for (size_t u = 0; u < sizeof universal / sizeof universal[0]; u++)
+                expected |= !strcmp(slot->id, universal[u]);
+            const lv_image_dsc_t *icon = icon_for(slot->id, slot->label, &alone);
+            if (!icon) printf("no icon for %s\n", slot->id);
+            assert(icon && alone == expected);
+            assert((int)icon->header.w == (alone ? 48 : 40));
+        }
+    static const char *const names[] = {
+        "Subtitles", "CC", "Guide", "Info", "Settings", "Sleep", "Search", "Record", "Stop", "Next", "Previous",
+        "Eject", "Red", "Green", "Yellow", "Blue", "Bluetooth", "USB", "HDMI", "Picture", "Sound", "Eco", "Heat",
+        "Cool", "Dry", "Night", "Timer", "Lock", "subtitles", "  cc ", "hdmi", "HDMI 2", " NIGHT"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char id[LABEL_MAX + 3];
+        snprintf(id, sizeof id, "x:%s", names[i]);
+        bool alone = true;
+        if (!icon_for(id, names[i], &alone)) printf("no icon for '%s'\n", names[i]);
+        assert(icon_for(id, names[i], &alone) && !alone);
+    }
+    static const char *const none[] = {"Netflix", "netflix", "HDMI cable box", "Reddish", "", "   ", "Sto"};
+    for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) {
+        char id[LABEL_MAX + 3];
+        snprintf(id, sizeof id, "x:%s", none[i]);
+        bool alone;
+        assert(!icon_for(id, none[i], &alone));
+    }
 }
 
 // ---- Playback ----
@@ -3225,6 +3261,7 @@ int main(int argc, char **argv)
     lv_indev_set_read_cb(pointer, read_touch);
     lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
 
+    test_icons();
     test_playback_icons();
     test_home();
     test_slots();

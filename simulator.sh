@@ -26,11 +26,10 @@ cmake --build build-sim/lv --parallel 4 | tail -1
 kui=managed_components/kodediy__kui
 common=(-std=c11 -g -O1 -Wall -Wextra -Werror -I main -I "$lv" -I "$kui/core/include" -I "$kui/multitap/include"
         -I components/dot_keyboard/include "${flags[@]}"
-        main/ir_signal.c main/remote.c main/ui.c main/teach.c main/faces.c main/typing.c main/edit.c
+        main/ir_signal.c main/remote.c main/ui.c main/teach.c main/faces.c main/icons.c main/typing.c main/edit.c
         components/dot_keyboard/dot_keyboard.c components/dot_keyboard/words.c
         "$kui"/multitap/src/kui_multitap.c
-        "$fonts"/kui_font_{title,name,button,digits_26,digits_28,digits_34}.c
-        "$kui"/images/src/kui_glyph_{power_40,spk0_40,spk2_40,sun3_40,apps_30,chev_l_30}.c)
+        "$fonts"/kui_font_{title,name,button,digits_26,digits_28,digits_34}.c)
 if [[ ${1:-} == --test ]]; then
     cc "${common[@]}" test/test_ui.c build-sim/lv/liblvgl.a -lm -o build-sim/test_ui
     build-sim/test_ui build-sim

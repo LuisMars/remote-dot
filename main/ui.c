@@ -200,8 +200,7 @@ static void learned_page(const Remote *r)
     for (int i = 0; i < n; i++) {
         const Slot *slot = p[i].slot;
         if (!slot) {
-            put_word(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, p[i].x, p[i].y, p[i].w, p[i].h), "More",
-                     &kui_font_button);
+            more_face(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, p[i].x, p[i].y, p[i].w, p[i].h));
             continue;
         }
         const char *id = slot->id;
@@ -236,7 +235,7 @@ static void keys_only_page(const Remote *r)
 {
     words("Use the D-pad", &kui_font_title, TEXT, SCREEN_W / 2, 180, 340);
     if (page_count(r) > 1)
-        put_word(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 156, 268, 190, 116), "More", &kui_font_button);
+        more_face(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 156, 268, 190, 116));
 }
 
 // What blue and red send that the page does not show, beside the real buttons: blue left of red, or above
@@ -346,9 +345,7 @@ static void grid_page(const Remote *r)
         lv_obj_t *o = button(column, DO_SEND, i, LOOK_KEY, shown % 2 * (width + 8), shown / 2 * 104, width, 96);
         lv_obj_set_style_bg_color(o, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
         lv_obj_set_style_border_color(o, lv_color_hex(TEXT), LV_STATE_CHECKED);
-        lv_obj_t *label;
-        name_text(o, id + 2, &kui_font_button, width - 20, 2, &label);
-        lv_obj_center(label);
+        named_face(o, id, id + 2, width);
         shown++;
     }
     // and the tile that adds one
@@ -358,8 +355,7 @@ static void grid_page(const Remote *r)
     lv_obj_set_style_bg_color(add, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(add, LV_OPA_COVER, LV_STATE_CHECKED);
     lv_obj_set_style_border_color(add, lv_color_hex(TEXT), LV_STATE_CHECKED);
-    lv_obj_align(text(add, LV_SYMBOL_PLUS, &lv_font_montserrat_32, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -16);
-    lv_obj_align(text(add, "Add button", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 20);
+    icon_word(add, icon(ICON_ADD), "Add button", &kui_font_button);
     shown++;
     if (ui.cell >= shown) ui.cell = shown - 1;
     lv_obj_t *chosen = ui.items[ui.count - shown + ui.cell].obj;
@@ -369,7 +365,7 @@ static void grid_page(const Remote *r)
     if (!more) return;
     lv_obj_t *next = button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 368, LIST_Y, 92, LIST_END - LIST_Y);
     lv_obj_set_style_radius(next, 32, 0);
-    put_word(next, "More", &kui_font_button);
+    more_face(next);
 }
 
 // The arrow at the top left.
@@ -377,7 +373,7 @@ static void arrow(Action action, int arg)
 {
     lv_obj_t *back = bar_button(action, ARROW_X - 44, 88, 20, 10, 48);
     ui.items[ui.count - 1].arg = arg;
-    put_icon(back, &kui_glyph_chev_l_30, TEXT);
+    put_icon(back, icon(ICON_BACK));
 }
 
 static void remote_screen(void)
@@ -410,11 +406,11 @@ static void tile(lv_obj_t *column, int i, int width, int height)
     const Remote *r = ui.library.items[i];
     lv_obj_t *o = button(column, DO_OPEN, i, LOOK_KEY, i % 2 * (width + 8), i / 2 * (height + 8), width, height);
     focusable(o);
-    lv_obj_t *icon = image(o, kind_icon(r->kind), TEXT, INK), *name;
+    lv_obj_t *picture = icon_on(o, kind_icon(r->kind)), *name;
     int h = name_text(o, r->name, &kui_font_button, width - 20, 2, &name);
-    int tall = 44 + 8 + h;
-    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, (height - 4 - tall) / 2 + (44 - (int)kind_icon(r->kind)->header.h) / 2);
-    lv_obj_align(name, LV_ALIGN_TOP_MID, 0, (height - 4 - tall) / 2 + 52);
+    int tall = 48 + 6 + h;
+    lv_obj_align(picture, LV_ALIGN_TOP_MID, 0, (height - 4 - tall) / 2);
+    lv_obj_align(name, LV_ALIGN_TOP_MID, 0, (height - 4 - tall) / 2 + 54);
 }
 
 // What went wrong with the storage, and what to do about it; NULL when nothing did.
@@ -441,8 +437,7 @@ static void home_screen(void)
     if (!n) {
         bool restore = ui.store.can_restore;
         lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_ACTION, 101, restore ? 88 : 100, 300, restore ? 124 : 140);
-        put_word(add, LV_SYMBOL_PLUS, &lv_font_montserrat_32);
-        lv_obj_align(lv_obj_get_child(add, 0), LV_ALIGN_LEFT_MID, 42, 0);
+        lv_obj_align(icon_on(add, icon(ICON_ADD)), LV_ALIGN_LEFT_MID, 38, 0);
         lv_obj_align(text(add, "Add remote", &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 88, 0);
         if (restore)
             put_word(button(lv_screen_active(), DO_RESTORE, 0, LOOK_KEY, 101, 224, 300, 92),
@@ -459,7 +454,7 @@ static void home_screen(void)
     // there when the list is full too, to say so
     lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_KEY, 362, LIST_Y, 100, LIST_END - LIST_Y);
     focusable(add);
-    lv_obj_align(text(add, LV_SYMBOL_PLUS, &lv_font_montserrat_48, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -40);
+    lv_obj_align(icon_on(add, icon(ICON_PLUS)), LV_ALIGN_CENTER, 0, -40);
     lv_obj_align(text(add, "Add\nremote", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
     if (ui.selected >= ui.count) ui.selected = ui.count - 1;
     if (ui.selected >= 0) {
@@ -899,7 +894,6 @@ void ui_start(void)
     ui.home = ui.dirty = true;
     ui.selected = ui.busy = -1;
     ui.send.key = K_NONE;
-    faces_init();
     edit_reset();
     teach_reset();
     lv_obj_t *screen = lv_screen_active();

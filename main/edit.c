@@ -532,14 +532,14 @@ static void red_rim(lv_obj_t *o)
 }
 
 // A wide key with an icon and what it does, in Edit and on a button's screen.
-static lv_obj_t *row(lv_obj_t *column, int what, const char *icon, const char *word, int y, int h, bool chosen)
+static lv_obj_t *row(lv_obj_t *column, int what, Icon which, const char *word, int y, int h, bool chosen)
 {
     lv_obj_t *o = column ? screen_item(column, what, LOOK_KEY, 0, y, ROW_W, h)
                          : screen_button(what, LOOK_KEY, ROW_X, y, ROW_W, h);
     focusable(o);
     lv_obj_set_state(o, LV_STATE_CHECKED, chosen);
-    if (!icon) return o;
-    lv_obj_align(text(o, icon, &lv_font_montserrat_32, 40), LV_ALIGN_LEFT_MID, 48, 0);
+    if (!word) return o;
+    lv_obj_align(icon_on(o, icon(which)), LV_ALIGN_LEFT_MID, which == ICON_MINUS_SMALL ? 50 : 46, 0);
     lv_obj_align(text(o, word, &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 108, 0);
     return o;
 }
@@ -553,11 +553,11 @@ static void scroll(lv_obj_t *column, int y, lv_obj_t *chosen)
 
 static void menu_screen(void)
 {
-    static const struct { const char *icon, *word; } WORDS[ROWS] = {
-        [R_TEACH] = {LV_SYMBOL_EDIT, "Teach buttons"},      [R_ADD] = {LV_SYMBOL_PLUS, "Add button"},
-        [R_NAMED] = {LV_SYMBOL_LIST, "Named buttons"},      [R_RENAME] = {LV_SYMBOL_KEYBOARD, "Rename remote"},
-        [R_PICK] = {LV_SYMBOL_MINUS, "Delete a button"},    [R_RESTORE] = {LV_SYMBOL_SD_CARD, "Restore from SD"},
-        [R_DELETE] = {LV_SYMBOL_TRASH, "Delete remote"},
+    static const struct { Icon icon; const char *word; } WORDS[ROWS] = {
+        [R_TEACH] = {ICON_EDIT, "Teach buttons"},          [R_ADD] = {ICON_ADD, "Add button"},
+        [R_NAMED] = {ICON_LIST, "Named buttons"},          [R_RENAME] = {ICON_RENAME, "Rename remote"},
+        [R_PICK] = {ICON_MINUS_SMALL, "Delete a button"},  [R_RESTORE] = {ICON_SD, "Restore from SD"},
+        [R_DELETE] = {ICON_TRASH, "Delete remote"},
     };
     char name[LABEL_MAX + 8];
     snprintf(name, sizeof name, "Edit %s", e.remote->name);
@@ -597,9 +597,8 @@ static void list_screen(void)
                                   TILE_W, TILE_H);
         lv_obj_set_style_bg_color(o, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
         lv_obj_set_style_border_color(o, lv_color_hex(TEXT), LV_STATE_CHECKED);
-        lv_obj_t *label;
-        name_text(o, label_of(e.remote, e.remote->buttons[order[i]].id), &kui_font_button, TILE_W - 20, 2, &label);
-        lv_obj_center(label);
+        const char *id = e.remote->buttons[order[i]].id;
+        named_face(o, id, label_of(e.remote, id), TILE_W);
         if (i != e.cell) continue;
         lv_obj_set_state(o, LV_STATE_CHECKED, true);
         chosen = o;
@@ -652,9 +651,9 @@ void edit_build(void)
     else if (e.state == NAMED || e.state == PICK) list_screen();
     else if (e.state == ONE) {
         title(label_of(e.remote, e.id));
-        row(NULL, E_AGAIN, LV_SYMBOL_EDIT, "Teach again", 76, 96, e.row == 0);
-        row(NULL, E_RENAME, LV_SYMBOL_KEYBOARD, "Rename", 180, 96, e.row == 1);
-        red_rim(row(NULL, E_REMOVE, LV_SYMBOL_TRASH, "Delete", 284, 96, e.row == 2));
+        row(NULL, E_AGAIN, ICON_EDIT, "Teach again", 76, 96, e.row == 0);
+        row(NULL, E_RENAME, ICON_RENAME, "Rename", 180, 96, e.row == 1);
+        red_rim(row(NULL, E_REMOVE, ICON_TRASH, "Delete", 284, 96, e.row == 2));
     } else if (e.state == CONFIRM) confirm_screen();
     else if (e.state == FAILED) {
         words(e.op == OP_DELETE ? "Could not delete" : "Could not save", &kui_font_title, TEXT, 251, 150, 420);
