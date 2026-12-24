@@ -24,8 +24,9 @@ extern const Layout LAYOUTS[KIND_COUNT];
 
 #define PLACED_MAX 16
 typedef struct { const Slot *slot; int16_t x, y, w, h; } Placed;     // x, y: top left; slot NULL: the More button
+// More is on every page when there are two, and on the last when named buttons follow it.
 int layout_pages(const Remote *r);                                   // pages of standard slots: 0, 1 or 2
-int layout_place(const Remote *r, int page, Placed out[PLACED_MAX]); // learned slots of that page, More last
+int layout_place(const Remote *r, int page, Placed out[PLACED_MAX]); // that page; More last, when anything else is there
 const char *layout_key(const Remote *r, Key key);                    // the button id a physical key sends, or NULL
 
 Button *remote_button(Remote *r, const char *id);                    // NULL when not learned

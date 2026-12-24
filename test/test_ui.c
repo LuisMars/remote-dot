@@ -492,7 +492,7 @@ static void test_slots(void)
                 answer(true);
                 seen++;
             }
-            if (layout_pages(r) > 1) tap_text("More");
+            if (layout_pages(r) > 1) tap_slot(r, page, NULL);
         }
         assert(seen == LAYOUTS[k].count);
         // More came round to page 1

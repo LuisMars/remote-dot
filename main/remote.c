@@ -298,8 +298,7 @@ static int paginate(const Remote *r, int want, Page *page)
         while (first && !arrange(&have, first, true, page));
     }
     if (want >= 0 && want < pages) {
-        bool fits = want ? arrange(&have, all & ~first, extra, page)
-                         : arrange(&have, first, extra || pages == 2, page);
+        bool fits = arrange(&have, want ? all & ~first : first, extra || pages == 2, page);
         assert(fits);   // page 1 was chosen to fit, and what it leaves over is less than a page
         (void)fits;
     }

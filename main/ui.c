@@ -161,25 +161,10 @@ static int find_button(const Remote *r, const char *id)
     return -1;
 }
 
-// Page 2 has More only when named buttons follow it, which leaves no way back to page 1 by touch. Ask
-// for the page as if one followed, to get More where the layout would put it.
-static int place(const Remote *r, int page, Placed out[PLACED_MAX])
-{
-    int n = layout_place(r, page, out);
-    if (!page || !n || !out[n - 1].slot || r->count >= BUTTONS_MAX) return n;
-    Remote *more = malloc(sizeof *more);
-    if (!more) return n;
-    *more = *r;
-    strcpy(more->buttons[more->count++].id, "x:");
-    n = layout_place(more, page, out);
-    free(more);
-    return n;
-}
-
 static void learned_page(const Remote *r)
 {
     Placed p[PLACED_MAX];
-    int n = place(r, ui.page, p);
+    int n = layout_place(r, ui.page, p);
     bool cross = pad(p, n);
     const char *blue = layout_key(r, K_ACTION), *red = layout_key(r, K_BACK);
     for (int i = 0; i < n; i++) {

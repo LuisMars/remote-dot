@@ -636,7 +636,7 @@ static void test_layouts(void)
                 unsigned seen = 0;
                 for (int page = 0; page < pages; page++) {
                     int n = layout_place(&made, page, p);
-                    bool more = extra || page + 1 < pages;
+                    bool more = extra || pages > 1;   // every page leads on, so touch can get round
                     assert(n > more && n <= PLACED_MAX);   // never a page with only More
                     assert(!p[n - 1].slot == more);
                     for (int i = 0; i < n - more; i++) {
