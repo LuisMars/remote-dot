@@ -14,6 +14,7 @@
 #define STILL_PX    24   // a finger that moved further is swiping, not holding
 #define EDGE_X      490  // thumbs on the D-pad brush the glass from here on
 #define MESSAGE_MS  2500
+#define GETTING_MS  8000   // longer than the SDK holds a send for the link
 #define FLASH_MS    150
 #define TITLE_END   422  // the right end of a title with no legend beside it
 #define LEGEND_END  428
@@ -46,6 +47,8 @@ static struct {
     int count;
     lv_obj_t *title, *legend, *message;
     uint32_t message_until, idle_at;
+    const char *message_says;
+    bool getting;                  // the message is that of a press waiting for the infrared link
     struct {   // the finger
         bool down, dead, left, swiped, used;
         int x, y, item;
@@ -101,6 +104,8 @@ static void sync(void)
 static uint32_t deadline(uint32_t ms) { uint32_t t = lv_tick_get() + ms; return t ? t : 1; }
 static bool passed(uint32_t at) { return at && (int32_t)(lv_tick_get() - at) >= 0; }
 
+static void message(const char *says, uint32_t ms);
+
 // Stores the chosen skin once the worker is free. A choice that cannot be stored still applies.
 static void keep_skin(void)
 {
@@ -137,6 +142,11 @@ static void send_press(const Item *item, Key key, bool held, uint32_t at)
     ui.send.key = key;
     ui.send.at = at;
     send_now();
+    // the link is still coming up: the send waits for it, for some seconds after the app has opened
+    if (!ir_ready()) {
+        message("Getting ready...", GETTING_MS);
+        ui.getting = true;
+    }
 }
 
 // Input is dropped while this is true: nothing may fire late, or change what a job reads.
@@ -513,6 +523,17 @@ static void skins_screen(void)
     for (int i = 0; i < SKIN_COUNT; i++) skin_tile(i);
 }
 
+// The D-pad's choice on Home, scrolled to where it lies in a list.
+static void show_selected(void)
+{
+    if (ui.selected >= ui.count) ui.selected = ui.count - 1;
+    if (ui.selected < 0) return;
+    lv_obj_t *chosen = ui.items[ui.selected].obj;
+    lv_obj_set_state(chosen, LV_STATE_CHECKED, true);
+    lv_obj_update_layout(lv_screen_active());
+    lv_obj_scroll_to_view(chosen, LV_ANIM_OFF);
+}
+
 static void home_screen(void)
 {
     int n = ui.library.count;
@@ -525,13 +546,17 @@ static void home_screen(void)
     if (!n) {
         bool restore = ui.store.can_restore;
         lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_ACTION, 101, restore ? 88 : 100, 300, restore ? 124 : 140);
+        focusable(add);
         put_word(add, "Add remote", &kui_font_name);
-        if (restore)
-            put_word(button(lv_screen_active(), DO_RESTORE, 0, LOOK_KEY, 101, 224, 300, 92),
-                     "Restore from SD", &kui_font_button);
+        if (restore) {
+            lv_obj_t *back = button(lv_screen_active(), DO_RESTORE, 0, LOOK_KEY, 101, 224, 300, 92);
+            focusable(back);
+            put_word(back, "Restore from SD", &kui_font_button);
+        }
         words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, skin->muted, 251,
               restore ? 350 : 312, restore ? 340 : 380);
         palette_button();
+        show_selected();
         return;
     }
     int across = 314;
@@ -545,12 +570,7 @@ static void home_screen(void)
     lv_obj_align(icon_on(add, icon(ICON_PLUS)), LV_ALIGN_CENTER, 0, -40);
     lv_obj_align(text(add, "Add\nremote", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
     palette_button();
-    if (ui.selected >= ui.count) ui.selected = ui.count - 1;
-    if (ui.selected >= 0) {
-        lv_obj_set_state(ui.items[ui.selected].obj, LV_STATE_CHECKED, true);
-        lv_obj_update_layout(column);
-        lv_obj_scroll_to_view(ui.items[ui.selected].obj, LV_ANIM_OFF);
-    }
+    show_selected();
 }
 
 static void show_message(void)
@@ -558,11 +578,22 @@ static void show_message(void)
     if (ui.message || !ui.message_until || !ui.title) return;
     ui.message = box(lv_screen_active(), 164, 12, 260, 36);
     fill(ui.message, skin->accent, LV_RADIUS_CIRCLE);
-    lv_obj_t *o = text(ui.message, "Not sent. Try again", &kui_font_button, 260);
+    lv_obj_t *o = text(ui.message, ui.message_says, &kui_font_button, 260);
     lv_obj_set_style_text_color(o, lv_color_hex(skin->bg), 0);
     lv_obj_center(o);
     lv_obj_set_hidden(ui.title, true);
     if (ui.legend) lv_obj_set_hidden(ui.legend, true);
+}
+
+// Words over the title for a while; they take the place of any there.
+static void message(const char *says, uint32_t ms)
+{
+    if (ui.message) lv_obj_delete(ui.message);
+    ui.message = NULL;
+    ui.getting = false;
+    ui.message_says = says;
+    ui.message_until = deadline(ms);
+    show_message();
 }
 
 static void build(void)
@@ -1073,6 +1104,8 @@ void ui_answer(const Answer *answer)
     } else if (answer->kind == JOB_SEND) {
         if (ui.flip.sending && !answer->ok) ui.flip.remote = NULL;   // nothing to take back
         ui.flip.sending = false;
+        if (ui.getting) ui.message_until = deadline(0);   // gone at the next tick
+        ui.getting = false;
         if (answer->ok) {
             if (!ui.send.sent) {
                 ui.send.sent = true;
@@ -1089,8 +1122,8 @@ void ui_answer(const Answer *answer)
             if (ui.touch.down && ui.touch.obj) lv_obj_set_state(ui.touch.obj, LV_STATE_PRESSED, false);
             unlight();
             feel(FEEL_FAILED);
-            ui.message_until = ui.idle_at = deadline(MESSAGE_MS);
-            show_message();
+            ui.idle_at = deadline(MESSAGE_MS);
+            message("Not sent. Try again", MESSAGE_MS);
         }
     } else if (answer->kind == JOB_LOAD) {
         ui.loaded = ui.dirty = true;

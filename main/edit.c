@@ -70,6 +70,7 @@ static struct {
     State under;                 // what the question is over, with its remote
     Remote *under_remote;
     int under_index, ask_cell, ask_from, ask_y;
+    bool reader;                 // the tag reader answered, as the screen waiting for a tag last showed
 } e;
 
 void edit_reset(void)
@@ -725,7 +726,7 @@ static bool shown(int row)
     if (row == R_TEACH) return LAYOUTS[e.remote->kind].count > 0;
     if (row == R_NAMED) return named(e.remote) > 0;
     if (row == R_FLIP) return remote_button(e.remote, "mute") != NULL;
-    if (row == R_LINK) return REMOTE_DOT_NFC;
+    if (row == R_LINK) return REMOTE_DOT_NFC && tags_readable();
     if (row == R_UNLINK) {
         for (int i = 0; REMOTE_DOT_NFC && i < TAGS_MAX; i++)
             if (*e.remote->tags[i]) return true;
@@ -883,6 +884,7 @@ void edit_key(Key key)
 
 void edit_tick(void)
 {
+    if (e.state == TAG_WAIT && tags_readable() != e.reader) screen_changed();
     if (typing()) typing_tick();
     else run();
 }
@@ -1007,7 +1009,9 @@ static void waiting_screen(void)
     title("Link a tag");
     lv_obj_t *picture = icon_on(lv_screen_active(), icon(ICON_TAG_LARGE));
     lv_obj_align(picture, LV_ALIGN_TOP_MID, 0, 96);
-    words("Hold a tag to the\nupper back of the Dot.", &kui_font_name, skin->text, SCREEN_W / 2, 262, 400);
+    e.reader = tags_readable();
+    words(e.reader ? "Hold a tag to the\nupper back of the Dot." : "The tag reader\ndoes not answer.", &kui_font_name,
+          skin->text, SCREEN_W / 2, 262, 400);
 }
 
 static void offer_screen(void)

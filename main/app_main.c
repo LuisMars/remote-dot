@@ -339,6 +339,8 @@ static void sample(const kode_sys_imu_answer_t *a)
 
 // ---- tags ----
 
+bool tags_readable(void) { return !sense.nfc.gone; }
+
 #if REMOTE_DOT_NFC
 #if !CONFIG_KODEOS_NFC
 #error "the NFC reader is not configured: delete sdkconfig and build again"

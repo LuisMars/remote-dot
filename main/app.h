@@ -31,6 +31,7 @@ bool ir_ready(void);       // false until the link to the infrared hardware is u
 
 typedef enum { FEEL_PRESS, FEEL_SENT, FEEL_FAILED, FEEL_WAITING, FEEL_HEARD, FEEL_AGAIN, FEEL_LEARNED,
                FEEL_UNCLEAR, FEEL_DONE, FEEL_HERE, FEEL_IDLE } Feel;   // HERE: heard, without a sound
+bool tags_readable(void);  // false once the tag reader has not answered: there is none to link with
 void feel(Feel what);      // the spec's feedback table; never blocks. FEEL_IDLE turns the LED off
 
 void ui_start(void);

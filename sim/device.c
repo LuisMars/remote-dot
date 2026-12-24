@@ -100,6 +100,7 @@ void submit(Job next)
 }
 
 bool ir_ready(void) { return true; }
+bool tags_readable(void) { return true; }
 
 void cancel_listen(void)
 {

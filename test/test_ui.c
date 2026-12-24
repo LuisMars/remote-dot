@@ -29,6 +29,7 @@ static const char *dir;
 static bool out;   // a job is waiting for its answer
 static Library *library;
 static bool radio = true;   // the link to the infrared hardware
+static bool reader = true;  // and the tag reader
 
 static Remote *half_restored;
 
@@ -46,6 +47,7 @@ void submit(Job job)
 }
 void cancel_listen(void) { listen_cancels++; }
 bool ir_ready(void) { return radio; }
+bool tags_readable(void) { return reader; }
 void feel(Feel what) { feels[what]++; }
 
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data)
@@ -1802,6 +1804,66 @@ static void again_twice(Remote *r, int sends)
         sent();
         assert(says("Did it react?"));
     }
+}
+
+static void open_edit(const char *name);
+static void tap_row(const char *text);
+
+// The D-pad's choice shows on an empty Home too.
+static void test_empty_home_focus(void)
+{
+    for (int restore = 0; restore < 2; restore++) {
+        boot((StoreResult){.ok = true, .can_restore = restore}, 0, NULL);
+        key(K_DOWN);
+        lv_obj_t *add = lv_obj_get_parent(find_label(lv_screen_active(), "Add remote"));
+        assert(lv_obj_has_state(add, LV_STATE_CHECKED) && lv_obj_get_style_border_width(add, 0) > 0);
+        shot(restore ? "home_empty_restore_focus" : "home_empty_focus");
+        if (!restore) continue;
+        key(K_DOWN);
+        lv_obj_t *back = lv_obj_get_parent(find_label(lv_screen_active(), "Restore from SD"));
+        assert(lv_obj_has_state(back, LV_STATE_CHECKED) && lv_obj_get_style_border_width(back, 0) > 0);
+        assert(!lv_obj_has_state(lv_obj_get_parent(find_label(lv_screen_active(), "Add remote")), LV_STATE_CHECKED));
+    }
+}
+
+// A press that waits for the infrared link says so, until it has gone out.
+static void test_getting_ready_to_send(void)
+{
+    for (int ok = 0; ok < 2; ok++) {
+        Remote *r = make(TV, "TV", "power");
+        boot(FINE, 1, &r);
+        tap_text("TV");
+        radio = false;
+        tap_slot(r, 0, "power");
+        assert(says("Getting ready..."));
+        shot("send_getting_ready");
+        radio = true;
+        answer(ok);
+        run(40);
+        assert(!says("Getting ready") && says("Not sent") == !ok);
+    }
+}
+
+// Without a tag reader there is no tag to link.
+static void test_no_tag_reader(void)
+{
+    Remote *r = make(TV, "TV", "power");
+    boot(FINE, 1, &r);
+    reader = false;
+    open_edit("TV");
+    assert(!says("Link a tag"));
+    go_home();
+    reader = true;
+    r = make(TV, "TV", "power");
+    boot(FINE, 1, &r);
+    open_edit("TV");
+    tap_row("Link a tag");
+    assert(says("Hold a tag"));
+    reader = false;   // found out while it waits
+    run(100);
+    assert(says("does not answer") && !says("Hold a tag"));
+    shot("tag_no_reader");
+    reader = true;
 }
 
 // Ten seconds of nothing: the bar says where to aim and what may be wrong, in turn with the prompt.
@@ -5731,6 +5793,9 @@ int main(int argc, char **argv)
     test_done_early();
     test_first_test();
     test_nothing_heard();
+    test_empty_home_focus();
+    test_getting_ready_to_send();
+    test_no_tag_reader();
     test_sends_not_saved();
     test_save_failed();
     test_names_and_limit();
