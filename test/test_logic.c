@@ -600,6 +600,10 @@ static void test_slots(void)
             const Slot *s = &l->slots[i];
             len += (size_t)snprintf(seen + len, sizeof seen - len, "%s%s ", s->id, s->repeats ? "*" : "");
             assert(strlen(s->label) > 0 && strlen(s->label) < LABEL_MAX);
+            // a TV's navigation is not drawn: the D-pad, blue and red send it
+            char word[LABEL_MAX + 4];
+            snprintf(word, sizeof word, " %s ", s->id);
+            assert(s->on_keys == (k == TV && strstr(" up down left right ok back ", word) != NULL));
         }
         assert(!strcmp(seen, slots[k]));
     }
@@ -621,21 +625,27 @@ static bool tv_fits(unsigned mask, bool extra)
 }
 
 // Every set of learned buttons of every kind, with and without a named one.
-static void test_layouts(void)
+// all: with the slots the physical keys send, as teaching draws them.
+static void test_layouts(bool all)
 {
+    int (*const pages_of)(const Remote *) = all ? layout_pages_all : layout_pages;
+    int (*const place)(const Remote *, int, Placed *) = all ? layout_place_all : layout_place;
     Placed p[PLACED_MAX];
     for (int k = 0; k < KIND_COUNT; k++) {
         const Layout *l = &LAYOUTS[k];
+        unsigned hidden = 0;
+        for (int i = 0; !all && i < l->count; i++) hidden |= (unsigned)l->slots[i].on_keys << i;
         for (unsigned mask = 0; mask < 1u << l->count; mask++) {
+            if (mask & hidden) continue;   // the same screen as without them
             for (int extra = 0; extra < 2; extra++) {
                 learn(&made, (Kind)k, mask, extra);
-                int pages = layout_pages(&made);
+                int pages = pages_of(&made);
                 assert(mask ? pages == 1 || pages == 2 : pages == 0);
                 // page 2 only for buttons that do not fit
-                if (k == TV && mask) assert(pages == (tv_fits(mask, extra) ? 1 : 2));
+                if (k == TV && mask) assert(pages == (!all || tv_fits(mask, extra) ? 1 : 2));
                 unsigned seen = 0;
                 for (int page = 0; page < pages; page++) {
-                    int n = layout_place(&made, page, p);
+                    int n = place(&made, page, p);
                     bool more = extra || pages > 1;   // every page leads on, so touch can get round
                     assert(n > more && n <= PLACED_MAX);   // never a page with only More
                     assert(!p[n - 1].slot == more);
@@ -655,10 +665,34 @@ static void test_layouts(void)
                     check_page(p, n);
                 }
                 assert(seen == mask);
-                assert(k == TV || pages <= 1);
-                assert(!layout_place(&made, pages, p) && !layout_place(&made, -1, p));
+                assert((all && k == TV) || pages <= 1);
+                if (!(mask & 63)) assert(!place(&made, pages, p) && !place(&made, -1, p));   // a sample is enough
             }
         }
+    }
+}
+
+// Every set of TV buttons: what is not drawn is sent by a physical key, and nothing else is left out.
+static void test_on_keys(void)
+{
+    const Layout *l = &LAYOUTS[TV];
+    Placed p[PLACED_MAX];
+    unsigned keys = 0;
+    for (int i = 0; i < l->count; i++) keys |= (unsigned)l->slots[i].on_keys << i;
+    for (unsigned mask = 0; mask < 1u << l->count; mask++) {
+        learn(&made, TV, mask, false);
+        unsigned sent = 0;
+        for (Key key = K_UP; key < K_NONE; key++) {
+            const char *id = layout_key(&made, key);
+            for (int i = 0; id && i < l->count; i++) sent |= (unsigned)!strcmp(id, l->slots[i].id) << i;
+        }
+        assert((sent & mask & keys) == (mask & keys));
+        // the screen does not depend on those, so one look for each set of the others is enough
+        if ((mask & keys) != keys) continue;
+        unsigned seen = 0;
+        int n = layout_place(&made, 0, p);
+        for (int i = 0; i < n; i++) seen |= 1u << (p[i].slot - l->slots);
+        assert(seen == (mask & ~keys));
     }
 }
 
@@ -673,7 +707,7 @@ static const Placed *placed(const Placed *p, int n, const char *id)
 static int page_of(Kind kind, const char *learned, int page, const char *ids, Placed p[PLACED_MAX])
 {
     learn(&made, kind, mask_of(kind, learned), false);
-    int n = layout_place(&made, page, p), slots = 0;
+    int n = layout_place_all(&made, page, p), slots = 0;
     for (int i = 0; i < n; i++) slots += p[i].slot != NULL;
     char all[256];
     snprintf(all, sizeof all, "%s", ids);
@@ -696,11 +730,34 @@ static const Placed *more_of(const Placed *p, int n) { assert(!p[n - 1].slot); r
 #define TALL(up, down) do { SAME_X(up, down); ABOVE(up, down); \
     assert(AT(up)->y == 96 && AT(down)->y + AT(down)->h == 396); } while (0)
 
+// A remote's own screen: a TV's navigation is left to the keys.
+static void test_tv_screen(void)
+{
+    Placed p[PLACED_MAX];
+    for (int extra = 0; extra < 2; extra++) {
+        learn(&made, TV, mask_of(TV, TV_ALL), extra);
+        assert(layout_pages(&made) == 1);
+        int n = layout_place(&made, 0, p);
+        assert(n == 9 + extra);
+        TALL("vol_up", "vol_down"); TALL("ch_up", "ch_down");
+        static const char *const between[] = {"power", "input", "mute", "home", "menu"};
+        for (int i = 0; i < 5; i++) {
+            LEFT_OF("vol_up", between[i]);
+            LEFT_OF(between[i], "ch_up");
+        }
+        if (extra) more_of(p, n);
+        assert(!layout_place(&made, 1, p));
+    }
+    // nothing to draw when only navigation was taught
+    learn(&made, TV, mask_of(TV, "up down left right ok back"), false);
+    assert(!layout_pages(&made) && !layout_place(&made, 0, p) && layout_pages_all(&made) == 1);
+}
+
 static void test_arrangement(void)
 {
     Placed p[PLACED_MAX], q[PLACED_MAX];
     int n = page_of(TV, TV_ALL, 0, "power input mute vol_up vol_down ch_up ch_down back home", p);
-    assert(layout_pages(&made) == 2);
+    assert(layout_pages_all(&made) == 2);
     TALL("vol_up", "vol_down"); TALL("ch_up", "ch_down");
     LEFT_OF("vol_up", "power"); LEFT_OF("power", "input"); LEFT_OF("input", "ch_up");
     LEFT_OF("back", "home"); SAME_Y("back", "home"); ABOVE("power", "back"); ABOVE("back", "mute");
@@ -714,12 +771,12 @@ static void test_arrangement(void)
     // Menu joins page 1 when there is room for it
     page_of(TV, "power input mute back home menu vol_up vol_down ch_up ch_down", 0,
             "power input mute back home menu vol_up vol_down ch_up ch_down", p);
-    assert(layout_pages(&made) == 1);
+    assert(layout_pages_all(&made) == 1);
 
     // without volume and channel, everything else fits beside the cross
     n = page_of(TV, "power input mute up down left right ok back home menu", 0,
                 "power input mute up down left right ok back home menu", p);
-    assert(layout_pages(&made) == 1);
+    assert(layout_pages_all(&made) == 1);
     LEFT_OF("power", "back"); SAME_X("power", "input"); SAME_X("power", "mute");
 
     LEFT_OF("back", "up"); LEFT_OF("up", "home"); ABOVE("back", "left"); ABOVE("left", "menu");
@@ -762,8 +819,8 @@ static void test_arrangement(void)
     for (size_t i = 0; i < sizeof named / sizeof named[0]; i++) {
         unsigned mask = mask_of(named[i].kind, named[i].ids), seen = 0;
         learn(&made, named[i].kind, mask, true);
-        assert(layout_pages(&made) == 1);
-        n = layout_place(&made, 0, p);
+        assert(layout_pages_all(&made) == 1);
+        n = layout_place_all(&made, 0, p);
         more_of(p, n);
         for (int j = 0; j < n - 1; j++) seen |= 1u << (p[j].slot - LAYOUTS[named[i].kind].slots);
         assert(seen == mask && p[n - 1].y + p[n - 1].h == 396);
@@ -779,8 +836,8 @@ static void test_arrangement(void)
     };
     for (size_t i = 0; i < sizeof tight / sizeof tight[0]; i++) {
         learn(&made, TV, mask_of(TV, tight[i].ids), tight[i].extra);
-        assert(layout_pages(&made) == 1);
-        n = layout_place(&made, 0, p);
+        assert(layout_pages_all(&made) == 1);
+        n = layout_place_all(&made, 0, p);
         assert(n == 10);
         LEFT_OF("power", "mute"); SAME_Y("power", "mute"); SAME_Y("back", "home"); ABOVE("back", "menu");
     }
@@ -788,7 +845,7 @@ static void test_arrangement(void)
     // beside one rocker, what has no column of its own goes in the free corners of the cross
     n = page_of(TV, "vol_up vol_down power input up down left right ok", 0,
                 "vol_up vol_down power input up down left right ok", p);
-    assert(layout_pages(&made) == 1);
+    assert(layout_pages_all(&made) == 1);
     LEFT_OF("power", "up"); LEFT_OF("up", "input"); SAME_Y("power", "up"); SAME_Y("input", "up");
 
     // the order in which buttons were learned does not move them
@@ -799,9 +856,9 @@ static void test_arrangement(void)
         made.buttons[made.count - 1 - i] = t;
     }
     for (int page = 0; page < 2; page++) {
-        n = layout_place(&made, page, q);
+        n = layout_place_all(&made, page, q);
         learn(&got, TV, mask_of(TV, TV_ALL), true);
-        assert(layout_place(&got, page, p) == n);
+        assert(layout_place_all(&got, page, p) == n);
         for (int i = 0; i < n; i++)
             assert(p[i].slot == q[i].slot && p[i].x == q[i].x && p[i].y == q[i].y && p[i].w == q[i].w && p[i].h == q[i].h);
     }
@@ -1348,7 +1405,10 @@ int main(void)
     test_hostile();
     test_buttons();
     test_slots();
-    test_layouts();
+    test_layouts(false);
+    test_layouts(true);
+    test_on_keys();
+    test_tv_screen();
     test_arrangement();
     test_keys();
     test_store_basics();

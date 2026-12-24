@@ -13,6 +13,9 @@
 #define EDGE_X      490  // thumbs on the D-pad brush the glass from here on
 #define MESSAGE_MS  2500
 #define FLASH_MS    150
+#define TITLE_END   422  // the right end of a title with no legend beside it
+#define LEGEND_END  440
+#define LEGEND_GAP  14
 #define WAIT_MS     1000   // a press that waited longer for a sync is forgotten
 #define ITEMS       (BUTTONS_MAX + 4)
 
@@ -29,7 +32,7 @@ static struct {
     int index, page, selected, cell, busy;   // the D-pad's tile on Home (-1: none) and button in a grid; busy: a job or -1
     Item items[ITEMS];
     int count;
-    lv_obj_t *title, *message;
+    lv_obj_t *title, *legend, *message;
     uint32_t message_until, idle_at;
     struct {   // the finger
         bool down, dead, left, swiped, used;
@@ -154,6 +157,26 @@ static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int
 
 // ---- screens ----
 
+static bool named(const Remote *r)
+{
+    for (int i = 0; i < r->count; i++)
+        if (!strncmp(r->buttons[i].id, "x:", 2)) return true;
+    return false;
+}
+
+// Pages before the named buttons. A TV taught only what the keys send still has one, which says so.
+static int main_pages(const Remote *r)
+{
+    int slots = 0;
+    for (int i = 0; i < r->count; i++) slots += strncmp(r->buttons[i].id, "x:", 2) != 0;
+    int pages = layout_pages(r);
+    return pages ? pages : slots > 0;
+}
+
+static int page_count(const Remote *r) { return main_pages(r) + named(r); }
+
+static bool is_grid(void) { return named(current()) && ui.page == main_pages(current()); }
+
 static int find_button(const Remote *r, const char *id)
 {
     for (int i = 0; i < r->count; i++)
@@ -197,6 +220,52 @@ static void learned_page(const Remote *r)
     }
 }
 
+// A TV taught nothing that goes on the screen.
+static void keys_only_page(const Remote *r)
+{
+    words("Use the D-pad", &kui_font_title, TEXT, SCREEN_W / 2, 200, 340);
+    if (page_count(r) > 1)
+        put_word(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 156, 284, 190, 100), "More", &kui_font_button);
+}
+
+// What blue and red send that the page does not show, beside the real buttons: blue left of red.
+// Returns where it starts, or LEGEND_END + LEGEND_GAP when there is nothing to say.
+static int legend(const Remote *r)
+{
+    static const struct { Key key; uint32_t colour; } KEYS[] = {{K_BACK, COLOR_RED}, {K_ACTION, COLOR_BLUE}};
+    Placed p[PLACED_MAX];
+    int n = layout_place(r, ui.page, p), x = LEGEND_END + LEGEND_GAP;
+    int height = lv_font_get_line_height(&kui_font_button);
+    for (int i = 0; i < 2; i++) {
+        const char *id = layout_key(r, KEYS[i].key);
+        if (!id || find(p, n, id) >= 0) continue;
+        if (!ui.legend) ui.legend = box(lv_screen_active(), 0, ARROW_Y - height / 2, SCREEN_W, height);
+        const char *word = is(id, "ok") ? "OK" : is(id, "back") ? "Back" : id;
+        lv_point_t size;
+        lv_text_get_size(&size, word, &kui_font_button, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        x -= LEGEND_GAP + size.x;
+        lv_obj_t *label = text(ui.legend, word, &kui_font_button, size.x);
+        lv_obj_set_style_text_color(label, lv_color_hex(TEXT), 0);
+        lv_obj_set_pos(label, x, 0);
+        x -= 6 + 14;
+        fill(box(ui.legend, x, height / 2 - 7, 14, 14), KEYS[i].colour, LV_RADIUS_CIRCLE);
+    }
+    return x;
+}
+
+// The remote's name between the arrow and the legend: in the middle of the glass if it fits there.
+static void title(const char *name, int right)
+{
+    int left = ARROW_X + 53, middle = SCREEN_W / 2;
+    int half = right - middle < middle - left ? right - middle : middle - left;
+    lv_point_t size;
+    lv_text_get_size(&size, name, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    bool centred = size.x <= 2 * half;
+    name_text(lv_screen_active(), name, &kui_font_name, centred ? 2 * half : right - left, 1, &ui.title);
+    lv_obj_set_style_text_color(ui.title, lv_color_hex(TEXT), 0);
+    lv_obj_set_pos(ui.title, centred ? middle - half : left, ARROW_Y - lv_font_get_line_height(&kui_font_name) / 2);
+}
+
 // A column that scrolls, for lists that outgrow the glass.
 static lv_obj_t *list(int y, int width)
 {
@@ -210,8 +279,6 @@ static lv_obj_t *list(int y, int width)
 }
 
 // The named buttons: the D-pad moves the selection, blue sends it.
-static int page_count(const Remote *r);
-
 static void grid_page(const Remote *r)
 {
     bool more = page_count(r) > 1;   // beside the grid, where Home has Add
@@ -237,16 +304,6 @@ static void grid_page(const Remote *r)
     put_word(next, "More", &kui_font_button);
 }
 
-static bool is_grid(void) { return current()->count && ui.page == layout_pages(current()); }
-
-static int page_count(const Remote *r)
-{
-    int pages = layout_pages(r);
-    bool named = false;
-    for (int i = 0; i < r->count; i++) named |= !strncmp(r->buttons[i].id, "x:", 2);
-    return pages + named;
-}
-
 static void remote_screen(void)
 {
     const Remote *r = current();
@@ -256,12 +313,8 @@ static void remote_screen(void)
     fill(disc, KEY, LV_RADIUS_CIRCLE);
     lv_obj_set_style_bg_opa(disc, LV_OPA_TRANSP, LV_STATE_PRESSED);
     put_icon(back, &kui_glyph_chev_l_30, TEXT);
-    lv_point_t size;
-    lv_text_get_size(&size, r->name, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    bool wide = size.x > 188;   // too long to sit in the middle, clear of the arrow
-    name_text(lv_screen_active(), r->name, &kui_font_name, wide ? 265 : 188, 1, &ui.title);
-    lv_obj_set_style_text_color(ui.title, lv_color_hex(TEXT), 0);
-    lv_obj_set_pos(ui.title, wide ? 157 : (SCREEN_W - 188) / 2, ARROW_Y - lv_font_get_line_height(&kui_font_name) / 2);
+    int start = r->count && !is_grid() ? legend(r) : LEGEND_END + LEGEND_GAP;
+    title(r->name, start <= LEGEND_END ? start - 10 : TITLE_END);
 
     if (!r->count) {
         words("No buttons yet", &kui_font_title, TEXT, 251, 128, 340);
@@ -269,6 +322,7 @@ static void remote_screen(void)
                  &kui_font_name);
         words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, MUTED, 251, 335, 380);
     } else if (is_grid()) grid_page(r);
+    else if (!layout_pages(r)) keys_only_page(r);
     else learned_page(r);
 }
 
@@ -346,6 +400,7 @@ static void show_message(void)
     lv_obj_set_style_text_color(o, lv_color_hex(INK), 0);
     lv_obj_center(o);
     lv_obj_set_hidden(ui.title, true);
+    if (ui.legend) lv_obj_set_hidden(ui.legend, true);
 }
 
 static void build(void)
@@ -359,7 +414,7 @@ static void build(void)
     lv_obj_t *screen = lv_screen_active();
     lv_obj_clean(screen);
     ui.count = 0;
-    ui.title = ui.message = ui.lit = NULL;
+    ui.title = ui.legend = ui.message = ui.lit = NULL;
     ui.waiting.on = false;   // its button is gone, so the press is too
     if (ui.busy == JOB_RESTORE) words("Restoring from SD...", &kui_font_name, MUTED, 251, 205, 340);
     else if (!ui.loaded) words("Opening remotes...", &kui_font_name, MUTED, 251, 205, 340);
@@ -557,7 +612,7 @@ static void remote_key(Key key)
         while (ui.items[first].action != DO_SEND) first++;
         while (first + count < ui.count && ui.items[first + count].action == DO_SEND) count++;
         if (key == K_BACK) {
-            if (!layout_pages(r)) open_home();
+            if (!main_pages(r)) open_home();
             else ui.page = 0, ui.dirty = true, feel(FEEL_PRESS);
         } else if (key == K_ACTION) act(&ui.items[first + ui.cell], key, false, lv_tick_get());
         else {   // two to a row
@@ -662,6 +717,7 @@ void ui_tick(void)
         if (ui.message) {
             lv_obj_delete(ui.message);
             lv_obj_set_hidden(ui.title, false);
+            if (ui.legend) lv_obj_set_hidden(ui.legend, false);
             ui.message = NULL;
         }
     }

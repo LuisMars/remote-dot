@@ -243,6 +243,7 @@ static bool in_button(lv_obj_t *o)
 
 // Titles, notices and messages keep their distance from the buttons in the top bar.
 #define BAR_CHECK 88
+static bool intersect(lv_area_t *a, const lv_area_t *b);
 static int check_bar(const char *screen, int i)
 {
     int bad = 0;
@@ -250,6 +251,14 @@ static int check_bar(const char *screen, int i)
     lv_obj_t *o = objects[i].obj;
     if (objects[i].scrolls || p->y1 >= BAR_CHECK || in_button(o) ||
         !(lv_obj_check_type(o, &lv_label_class) || opaque(o))) return 0;
+    for (int j = i + 1; j < object_count; j++) {
+        lv_obj_t *other = objects[j].obj;
+        const lv_area_t *q = &objects[j].seen;
+        if (other == o || lv_obj_get_parent(other) == o || q->y1 >= BAR_CHECK ||
+            !(lv_obj_check_type(other, &lv_label_class) || opaque(other)) || in_button(other)) continue;
+        lv_area_t a = *p;
+        CHECK(!intersect(&a, q), "%d,%d and %d,%d overlap in the bar", (int)p->x1, (int)p->y1, (int)q->x1, (int)q->y1);
+    }
     for (int j = 1; j < object_count; j++) {
         if (!lv_obj_is_clickable(objects[j].obj)) continue;
         const lv_area_t *q = &objects[j].seen;
@@ -494,7 +503,9 @@ static void test_slots(void)
             }
             if (layout_pages(r) > 1) tap_slot(r, page, NULL);
         }
-        assert(seen == LAYOUTS[k].count);
+        int drawn = 0;
+        for (int i = 0; i < LAYOUTS[k].count; i++) drawn += !LAYOUTS[k].slots[i].on_keys;
+        assert(seen == drawn);
         // More came round to page 1
         if (layout_pages(r) > 1) spot(r, 0, NULL);
     }
@@ -710,7 +721,7 @@ static void test_pressed_look(void)
     boot(FINE, 1, &r);
     tap_text("TV");
     jobs = 0;
-    static const char *const ids[] = {"vol_up", "power", "back"};
+    static const char *const ids[] = {"vol_up", "power", "input"};
     for (int i = 0; i < 3; i++) {
         Spot s = spot(r, 0, ids[i]);
         lv_color_t rest = lv_obj_get_style_bg_color(s.obj, LV_PART_MAIN);
@@ -725,14 +736,75 @@ static void test_pressed_look(void)
         jobs = 0;
     }
     // a physical key lights its button too
-    tap_slot(r, 0, NULL);
-    Spot s = spot(r, 1, "up");
+    Remote *quiet = make(TV, "Quiet", "vol_up vol_down");
+    boot(FINE, 1, &quiet);
+    tap_text("Quiet");
+    Spot s = spot(quiet, 0, "vol_up");
     ui_key(K_UP, true);
     run(10);
     assert(lv_obj_has_state(s.obj, LV_STATE_PRESSED));
     ui_key(K_UP, false);
     assert(!lv_obj_has_state(s.obj, LV_STATE_PRESSED));
     answer(true);
+}
+
+#define NAV "up down left right ok back"
+
+// A TV's navigation is on the physical keys alone; the bar says what blue and red do.
+static void test_tv_keys(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    Placed placed[PLACED_MAX];
+    assert(clickables(lv_screen_active()) == layout_place(r, 0, placed) + 1);   // the legend is no button
+    assert(says("OK") && says("Back") && !says("More"));
+    lv_area_t ok, back;
+    lv_obj_get_coords(find_label(lv_screen_active(), "OK"), &ok);
+    lv_obj_get_coords(find_label(lv_screen_active(), "Back"), &back);
+    assert(ok.x2 < back.x1);   // blue is left of red, as on the device
+
+    // only what is not on the screen is named
+    Remote *plain = make(TV, "TV", "power mute vol_up");
+    boot(FINE, 1, &plain);
+    tap_text("TV");
+    assert(!says("OK") && !says("Back") && !says("Power") && !says("Mute"));
+
+    // a long name gives way to the legend
+    Remote *longer = make(TV, "Living room television 2", NULL);
+    boot(FINE, 1, &longer);
+    tap_text("Living");
+    assert(says("OK") && says("Back"));
+    shot("tv_long_name");
+
+    Remote *nav = make(TV, "TV", NAV);
+    boot(FINE, 1, &nav);
+    tap_text("TV");
+    assert(says("Use the D-pad") && says("OK") && says("Back") && !says("More"));
+    assert(clickables(lv_screen_active()) == 1);
+    shot("tv_navigation");
+    jobs = 0;
+    for (int k = 0; k < K_NONE; k++) {
+        key((Key)k);
+        assert(last.signal == &remote_button(nav, layout_key(nav, (Key)k))->signal[0]);
+        answer(true);
+    }
+    assert(jobs == K_NONE);
+
+    // named buttons are behind More, where the D-pad moves and red comes back
+    Remote *both = make(TV, "TV", NAV " x:Netflix x:Guide");
+    boot(FINE, 1, &both);
+    tap_text("TV");
+    assert(says("Use the D-pad"));
+    jobs = 0;
+    key(K_ACTION);
+    assert(jobs == 1 && last.signal == &remote_button(both, "ok")->signal[0]);
+    answer(true);
+    shot("tv_navigation_more");
+    tap_text("More");
+    assert(says("Netflix") && !says("OK") && !says("Back"));
+    key(K_BACK);
+    assert(says("Use the D-pad"));
 }
 
 static void test_partial(void)
@@ -1128,6 +1200,7 @@ int main(int argc, char **argv)
     test_busy_and_failure();
     test_pressed_look();
     test_partial();
+    test_tv_keys();
     test_grid();
     test_scroll_and_touch_grid();
     test_long_name();

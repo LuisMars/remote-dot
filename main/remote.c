@@ -9,28 +9,28 @@
 #define SLOTS(a) a, sizeof a / sizeof a[0]
 
 static const Slot TV_SLOTS[] = {
-    {"power", "Power", false},         {"input", "Input", false},          {"mute", "Mute", false},
-    {"back", "Back", false},           {"up", "Up", true},                 {"home", "Home", false},
-    {"left", "Left", true},            {"ok", "OK", false},                {"right", "Right", true},
-    {"menu", "Menu", false},           {"down", "Down", true},             {"vol_up", "Volume up", true},
-    {"vol_down", "Volume down", true}, {"ch_up", "Channel up", true},      {"ch_down", "Channel down", true},
+    {"power", "Power", false, false},         {"input", "Input", false, false},          {"mute", "Mute", false, false},
+    {"back", "Back", false, true},           {"up", "Up", true, true},                 {"home", "Home", false, false},
+    {"left", "Left", true, true},            {"ok", "OK", false, true},                {"right", "Right", true, true},
+    {"menu", "Menu", false, false},           {"down", "Down", true, true},             {"vol_up", "Volume up", true, false},
+    {"vol_down", "Volume down", true, false}, {"ch_up", "Channel up", true, false},      {"ch_down", "Channel down", true, false},
 };
 
 static const Slot SOUNDBAR_SLOTS[] = {
-    {"power", "Power", false},     {"input", "Input", false},         {"mute", "Mute", false},
-    {"vol_up", "Volume up", true}, {"vol_down", "Volume down", true}, {"bass_up", "Bass up", true},
-    {"bass_down", "Bass down", true}, {"play", "Play/Pause", false},
+    {"power", "Power", false, false},     {"input", "Input", false, false},         {"mute", "Mute", false, false},
+    {"vol_up", "Volume up", true, false}, {"vol_down", "Volume down", true, false}, {"bass_up", "Bass up", true, false},
+    {"bass_down", "Bass down", true, false}, {"play", "Play/Pause", false, false},
 };
 
 static const Slot FAN_SLOTS[] = {
-    {"power", "Power", false},     {"speed_up", "Speed up", true}, {"speed_down", "Speed down", true},
-    {"speed_1", "Speed 1", false}, {"speed_2", "Speed 2", false},  {"speed_3", "Speed 3", false},
-    {"swing", "Swing", false},     {"timer", "Timer", false},
+    {"power", "Power", false, false},     {"speed_up", "Speed up", true, false}, {"speed_down", "Speed down", true, false},
+    {"speed_1", "Speed 1", false, false}, {"speed_2", "Speed 2", false, false},  {"speed_3", "Speed 3", false, false},
+    {"swing", "Swing", false, false},     {"timer", "Timer", false, false},
 };
 
 static const Slot LIGHTS_SLOTS[] = {
-    {"on", "On", false},           {"off", "Off", false},      {"brighter", "Brighter", true},
-    {"dimmer", "Dimmer", true},    {"warmer", "Warmer", true}, {"cooler", "Cooler", true},
+    {"on", "On", false, false},           {"off", "Off", false, false},      {"brighter", "Brighter", true, false},
+    {"dimmer", "Dimmer", true, false},    {"warmer", "Warmer", true, false}, {"cooler", "Cooler", true, false},
 };
 
 const Layout LAYOUTS[KIND_COUNT] = {
@@ -268,48 +268,61 @@ static bool arrange(const Learned *have, unsigned mask, bool more, Page *page)
     return page->rows <= GRID_ROWS;
 }
 
-// Splits the learned slots into pages; returns how many, and the arrangement of the one asked for.
-static int paginate(const Remote *r, int want, Page *page)
+// The slot for a learned id, unless it is left to the keys.
+static const Slot *drawn(Kind kind, const char *id, bool all)
 {
-    bool any = false, extra = false;
-    for (int i = 0; i < r->count; i++) {
-        if (!strncmp(r->buttons[i].id, "x:", 2)) extra = true;
-        else any = true;
-    }
-    if (!any || r->kind == OTHER) return 0;
+    const Slot *s = find_slot(kind, id);
+    return s && (all || !s->on_keys) ? s : NULL;
+}
+
+// Splits the learned slots into pages; returns how many, and the arrangement of the one asked for. Without
+// all, those the physical keys send are left out.
+static int paginate(const Remote *r, int want, bool all, Page *page)
+{
+    bool extra = false;
+    for (int i = 0; i < r->count; i++) extra |= !strncmp(r->buttons[i].id, "x:", 2);
+    if (r->kind == OTHER) return 0;
 
     Learned have = {.kind = r->kind};
     for (int g = 0; g < GROUP_MAX; g++)
         for (int i = 0; i < GROUP_IDS; i++) {
             const char *id = GROUPS[r->kind][g].id[i];
-            if (id && learned(r, id)) have.group[g][i] = find_slot(r->kind, id);
+            if (id && learned(r, id)) have.group[g][i] = drawn(r->kind, id, all);
         }
     for (int row = 0; row < CENTER_ROWS; row++)
         for (int i = 0; i < GROUP_IDS; i++) {
             const char *id = CENTER[r->kind][row][i];
-            if (id && learned(r, id)) have.center[row][i] = find_slot(r->kind, id);
+            if (id && learned(r, id)) have.center[row][i] = drawn(r->kind, id, all);
         }
 
-    unsigned all = (1u << GROUP_MAX) - 1, first = all;
+    bool any = false;   // the groups hold every slot
+    for (int g = 0; g < GROUP_MAX; g++)
+        for (int i = 0; i < GROUP_IDS; i++) any |= have.group[g][i] != NULL;
+    if (!any) return 0;
+
+    unsigned every = (1u << GROUP_MAX) - 1, first = every;
     int pages = 1;
-    if (!arrange(&have, all, extra, page)) {
+    if (!arrange(&have, every, extra, page)) {
         pages = 2;
         do first >>= 1;
         while (first && !arrange(&have, first, true, page));
     }
     if (want >= 0 && want < pages) {
-        bool fits = arrange(&have, want ? all & ~first : first, extra || pages == 2, page);
+        bool fits = arrange(&have, want ? every & ~first : first, extra || pages == 2, page);
         assert(fits);   // page 1 was chosen to fit, and what it leaves over is less than a page
         (void)fits;
     }
     return pages;
 }
 
-int layout_pages(const Remote *r)
+static int pages_of(const Remote *r, bool all)
 {
     Page page;
-    return paginate(r, -1, &page);
+    return paginate(r, -1, all, &page);
 }
+
+int layout_pages(const Remote *r) { return pages_of(r, false); }
+int layout_pages_all(const Remote *r) { return pages_of(r, true); }
 
 // How far in from each side the glass starts at height y.
 static int glass_inset(int y)
@@ -335,10 +348,10 @@ static void put_rocker(Output *o, const Slot *const *s, int n, int x, int w)
         put_button(o, s[i], x, n == 2 ? TOP + i * (HEIGHT - h) : TOP + (HEIGHT - h) / 2, w, h);
 }
 
-int layout_place(const Remote *r, int want, Placed out[PLACED_MAX])
+static int place(const Remote *r, int want, bool all, Placed out[PLACED_MAX])
 {
     Page page;
-    if (want < 0 || want >= paginate(r, want, &page)) return 0;
+    if (want < 0 || want >= paginate(r, want, all, &page)) return 0;
 
     // how many rows and columns
     int columns = (page.rockers[0] > 0) + (page.rockers[1] > 0);
@@ -420,6 +433,9 @@ int layout_place(const Remote *r, int want, Placed out[PLACED_MAX])
         }
     return o.n;
 }
+
+int layout_place(const Remote *r, int page, Placed out[PLACED_MAX]) { return place(r, page, false, out); }
+int layout_place_all(const Remote *r, int page, Placed out[PLACED_MAX]) { return place(r, page, true, out); }
 
 // What a physical key sends: first if learned; otherwise second, if none of the ids in unless is.
 typedef struct { const char *first, *second, *unless; } Send;

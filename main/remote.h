@@ -18,7 +18,8 @@ typedef struct { char id[LABEL_MAX + 2]; uint8_t count, next; Signal signal[2]; 
 typedef struct { char file[9]; Kind kind; char name[LABEL_MAX]; uint32_t order; uint8_t sends; int count; Button buttons[BUTTONS_MAX]; } Remote;
 
 typedef enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_ACTION, K_BACK, K_NONE } Key;   // back is red, action is blue
-typedef struct { const char *id, *label; bool repeats; } Slot;
+// on_keys: a physical key sends it, so a remote's screen does not draw it.
+typedef struct { const char *id, *label; bool repeats, on_keys; } Slot;
 typedef struct { const char *id, *name; const Slot *slots; int count; } Layout;
 extern const Layout LAYOUTS[KIND_COUNT];
 
@@ -27,6 +28,9 @@ typedef struct { const Slot *slot; int16_t x, y, w, h; } Placed;     // x, y: to
 // More is on every page when there are two, and on the last when named buttons follow it.
 int layout_pages(const Remote *r);                                   // pages of standard slots: 0, 1 or 2
 int layout_place(const Remote *r, int page, Placed out[PLACED_MAX]); // that page; More last, when anything else is there
+// The same two with the on_keys slots too, for teaching them.
+int layout_pages_all(const Remote *r);
+int layout_place_all(const Remote *r, int page, Placed out[PLACED_MAX]);
 const char *layout_key(const Remote *r, Key key);                    // the button id a physical key sends, or NULL
 
 Button *remote_button(Remote *r, const char *id);                    // NULL when not learned
