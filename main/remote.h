@@ -15,8 +15,10 @@ typedef enum { TV, SOUNDBAR, FAN, LIGHTS, OTHER, KIND_COUNT } Kind;   // AC is a
 #define TAG_MAX  32    // bytes of a tag's ID, NUL included, as KODE_TAG_ID_MAX
 #define TAG_GONE_MS 2000   // away this long, a tag counts again
 
-// A slot id, or "x:" and the name the user gave it. count is 1 or 2; next is not saved.
-typedef struct { char id[LABEL_MAX + 2]; uint8_t count, next; Signal signal[2]; } Button;
+// A slot id, or "x:" and the name the user gave it. count is 1 or 2; next is not saved. A copied button
+// keeps how the remote it came from sent it (sends 1 or 3; 0: as its own remote does) and whether holding
+// it repeats, which matters for a named one: a slot says that itself.
+typedef struct { char id[LABEL_MAX + 2]; uint8_t count, next, sends; bool repeats; Signal signal[2]; } Button;
 // About 100 KB: keep it static or on the heap.
 typedef struct { char file[9]; Kind kind; char name[LABEL_MAX]; uint32_t order; uint8_t sends;
     bool flip_mute;                // laid face down it sends Mute, and again turned back
@@ -44,6 +46,20 @@ Button *remote_button(Remote *r, const char *id);                    // NULL whe
 // Adds or replaces. false when full, or when id is too long or count is not 1 or 2.
 bool remote_set(Remote *r, const char *id, const Signal *s, int count);
 bool remote_remove(Remote *r, const char *id);
+int button_sends(const Remote *r, const Button *b);                  // how often a press of it goes out
+// What a button is called: its slot's label, or the name the user gave it.
+const char *button_label(Kind kind, const char *id);
+// Copies from->buttons[at] into r as id, replacing what had it. false when r is full or id is not one r
+// can have.
+bool remote_copy(Remote *r, const char *id, const Remote *from, int at);
+// Whether another named button than own (an id) has the name, or a button of r's kind has it from the start.
+bool remote_name_taken(const Remote *r, const char *name, const char *own);
+// A free name for a copy of from->buttons[at]: its label, else "<remote> <label>", cut to fit, else
+// with a number.
+void copy_name(const Remote *r, const Remote *from, int at, char out[LABEL_MAX]);
+// Puts the named button id at that place among the named ones. false when it is not one, or there is
+// no such place.
+bool remote_move(Remote *r, const char *id, int place);
 const Signal *button_next(Button *b);                                // alternates when count is 2
 // An NFC tag's ID as "04:A2:3B:91": 4, 7 or 10 bytes. A 4-byte one that starts 08 is random, and not valid.
 bool tag_valid(const char *tag);

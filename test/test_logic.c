@@ -418,6 +418,171 @@ static void test_damaged(void)
     }
 }
 
+static void test_copy_files(void)
+{
+    static char text[1024];
+    const char *want = HEAD "button vol_up\nsends 3\nraw 9000 4500 560\n"
+                       "button x:Volume up\nsends 1 repeat\nraw 9000 4500 1690\n"
+                       "button x:Power\nsends 3\nraw 1\nraw 2\nbutton mute\nraw 3\nend\n";
+    assert(text_ok(want) && got.count == 4);
+    assert(got.buttons[0].sends == 3 && !got.buttons[0].repeats);
+    assert(got.buttons[1].sends == 1 && got.buttons[1].repeats);
+    assert(got.buttons[2].sends == 3 && got.buttons[2].count == 2 && !got.buttons[3].sends);
+    assert(remote_format(&got, text, sizeof text) && !strcmp(text, want));
+    for (size_t n = 0; n < strlen(want); n++) assert(!parses(want, n));
+    static const char *const bad[] = {"sends 0\n", "sends 2\n", "sends 4\n", "sends \n", "sends\n", "sends 1 \n",
+                                      "sends 13\n", "sends 1 repeats\n", "sends 1repeat\n", "sends 1 repeat \n",
+                                      "repeat\n", "sends 1\nsends 1\n"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        snprintf(text, sizeof text, "%sbutton ok\n%sraw 1\nend\n", HEAD, bad[i]);
+        assert(!text_ok(text));
+    }
+    assert(!text_ok(HEAD "button ok\nraw 1\nsends 1\nend\n"));
+    assert(!text_ok(HEAD "button ok\nsends 1\nend\n"));
+    assert(!text_ok(HEAD "sends 1\nbutton ok\nraw 1\nend\n"));
+}
+
+static Remote bar, tv, mix;
+
+static void test_copy(void)
+{
+    Signal two[2] = {nec(1), nec(2)}, other = nec(9);
+    bar = (Remote){.kind = SOUNDBAR, .name = "Soundbar", .sends = 3};
+    tv = (Remote){.kind = TV, .name = "TV", .sends = 1};
+    assert(remote_set(&bar, "vol_up", two, 2) && remote_set(&bar, "power", two, 1));
+    assert(remote_set(&bar, "x:Night", two, 1));
+    bar.buttons[0].next = 1;
+
+    // into a slot: both signals, the source's count as it is now, from the first signal on
+    assert(remote_copy(&tv, "vol_up", &bar, 0));
+    Button *b = remote_button(&tv, "vol_up");
+    assert(b && b->count == 2 && !b->next && b->sends == 3 && button_sends(&tv, b) == 3);
+    assert(same_signal(&b->signal[0], &two[0]) && same_signal(&b->signal[1], &two[1]));
+    // as a named one: it repeats as its slot did
+    assert(remote_copy(&tv, "x:Volume up", &bar, 0) && remote_button(&tv, "x:Volume up")->repeats);
+    assert(remote_copy(&tv, "x:Soundbar power", &bar, 1) && !remote_button(&tv, "x:Soundbar power")->repeats);
+    assert(remote_copy(&tv, "x:Night", &bar, 2) && !remote_button(&tv, "x:Night")->repeats);
+
+    // changing and deleting the source leave the copies alone
+    bar.sends = 1;
+    assert(remote_set(&bar, "vol_up", &other, 1) && remote_remove(&bar, "vol_up") && remote_remove(&bar, "power"));
+    b = remote_button(&tv, "vol_up");
+    assert(b->count == 2 && same_signal(&b->signal[0], &two[0]) && button_sends(&tv, b) == 3);
+    // a copy of a copy is sent and held as the first was
+    mix = (Remote){.kind = OTHER, .name = "Mix", .sends = 1};
+    assert(remote_copy(&mix, "x:Volume up", &tv, 1));
+    assert(mix.buttons[0].sends == 3 && mix.buttons[0].repeats);
+    // taught again, it is the remote's own, and a button in a freed place keeps nothing
+    assert(remote_set(&tv, "vol_up", &other, 1));
+    b = remote_button(&tv, "vol_up");
+    assert(!b->sends && !b->repeats && button_sends(&tv, b) == 1);
+    tv.sends = 3;
+    assert(button_sends(&tv, b) == 3);
+    assert(remote_remove(&mix, "x:Volume up") && remote_set(&mix, "x:New", &other, 1));
+    assert(!mix.buttons[0].sends && !mix.buttons[0].repeats);
+
+    // ids
+    static const char *const bad[] = {"", "x:", "nope", "swing", "x:abcdefghijklmnopqrstuvwxy", "x:a\tb"};
+    mix.count = 0;
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) assert(!remote_copy(&tv, bad[i], &bar, 0));
+    assert(!remote_copy(&mix, "vol_up", &bar, 0) && !mix.count);
+    assert(!remote_copy(&mix, "x:a", &bar, -1) && !remote_copy(&mix, "x:a", &bar, bar.count));
+    assert(remote_copy(&mix, "x:abcdefghijklmnopqrstuvwx", &bar, 0));
+    // full: nothing new, but one that is there is replaced
+    mix.count = 0;
+    char id[8];
+    for (int i = 0; i < BUTTONS_MAX; i++) {
+        snprintf(id, sizeof id, "x:%d", i);
+        assert(remote_set(&mix, id, &other, 1));
+    }
+    assert(!remote_copy(&mix, "x:one more", &bar, 0) && mix.count == BUTTONS_MAX);
+    assert(remote_copy(&mix, "x:7", &bar, 0) && mix.count == BUTTONS_MAX && mix.buttons[7].sends == 1);
+}
+
+static void named_as(const Remote *r, const Remote *from, int at, const char *want)
+{
+    char out[LABEL_MAX];
+    copy_name(r, from, at, out);
+    if (strcmp(out, want)) printf("copy_name: '%s', not '%s'\n", out, want);
+    assert(!strcmp(out, want));
+}
+
+static void test_copy_names(void)
+{
+    Signal s = nec(1);
+    bar = (Remote){.kind = SOUNDBAR, .name = "Soundbar", .sends = 1};
+    assert(remote_set(&bar, "power", &s, 1) && remote_set(&bar, "vol_up", &s, 1) && remote_set(&bar, "x:Night", &s, 1));
+    mix = (Remote){.kind = OTHER, .name = "Mix", .sends = 1};
+    named_as(&mix, &bar, 0, "Power");
+    named_as(&mix, &bar, 1, "Volume up");
+    named_as(&mix, &bar, 2, "Night");
+    assert(remote_set(&mix, "x:POWER", &s, 1));   // whatever the case
+    named_as(&mix, &bar, 0, "Soundbar Power");
+    assert(remote_set(&mix, "x:soundbar power", &s, 1));
+    named_as(&mix, &bar, 0, "Soundbar Power 2");
+    assert(remote_set(&mix, "x:Soundbar Power 2", &s, 1));
+    named_as(&mix, &bar, 0, "Soundbar Power 3");
+    // a name the kind has from the start is taken too
+    tv = (Remote){.kind = TV, .name = "TV", .sends = 1};
+    named_as(&tv, &bar, 0, "Soundbar Power");
+    named_as(&tv, &bar, 2, "Night");
+
+    // 24 characters: the remote's name gives way, not what the button does
+    snprintf(bar.name, sizeof bar.name, "abcdefghijklmnopqrstuvwx");
+    named_as(&tv, &bar, 0, "abcdefghijklmnopqr Power");
+    assert(remote_set(&tv, "x:abcdefghijklmnopqr Power", &s, 1));
+    named_as(&tv, &bar, 0, "abcdefghijklmnop Power 2");
+    assert(remote_set(&bar, "x:ABCDEFGHIJKLMNOPQRSTUVWX", &s, 1));
+    named_as(&mix, &bar, 3, "ABCDEFGHIJKLMNOPQRSTUVWX");
+    assert(remote_set(&mix, "x:ABCDEFGHIJKLMNOPQRSTUVWX", &s, 1));
+    named_as(&mix, &bar, 3, "ABCDEFGHIJKLMNOPQRSTUV 2");
+    // no space at the end of a cut name
+    snprintf(bar.name, sizeof bar.name, "Living room and kitchen");
+    assert(remote_set(&bar, "x:Ambient light", &s, 1));   // 13: ten are left for the remote
+    assert(remote_set(&mix, "x:Ambient light", &s, 1));
+    named_as(&mix, &bar, 4, "Living roo Ambient light");
+    assert(remote_set(&bar, "x:Ambient lights", &s, 1));   // 14: nine, and the ninth is a space
+    snprintf(bar.name, sizeof bar.name, "Old room TV");
+    assert(remote_set(&mix, "x:Ambient lights", &s, 1));
+    named_as(&mix, &bar, 5, "Old room Ambient lights");
+    for (int i = 2; i < 40; i++) {   // every one handed out is free
+        char out[LABEL_MAX], id[LABEL_MAX + 2];
+        copy_name(&mix, &bar, 0, out);
+        assert(strlen(out) < LABEL_MAX && !remote_name_taken(&mix, out, ""));
+        snprintf(id, sizeof id, "x:%s", out);
+        assert(remote_set(&mix, id, &s, 1));
+    }
+}
+
+static void order_is(const Remote *r, const char *want)
+{
+    char got_ids[256] = "";
+    for (int i = 0; i < r->count; i++) {
+        if (i) strcat(got_ids, " ");
+        strcat(got_ids, r->buttons[i].id);
+    }
+    assert(!strcmp(got_ids, want));
+}
+
+static void test_move(void)
+{
+    Signal s = nec(1);
+    tv = (Remote){.kind = TV, .name = "TV", .sends = 1};
+    static const char *const ids[] = {"x:a", "power", "x:b", "mute", "x:c"};
+    for (int i = 0; i < 5; i++) assert(remote_set(&tv, ids[i], &s, 1));
+    assert(remote_move(&tv, "x:c", 0));
+    order_is(&tv, "x:c power x:a mute x:b");
+    assert(remote_move(&tv, "x:c", 2));
+    order_is(&tv, "x:a power x:b mute x:c");
+    assert(remote_move(&tv, "x:b", 1));
+    order_is(&tv, "x:a power x:b mute x:c");
+    assert(remote_move(&tv, "x:a", 1));
+    order_is(&tv, "x:b power x:a mute x:c");
+    assert(!remote_move(&tv, "x:a", -1) && !remote_move(&tv, "x:a", 3) && !remote_move(&tv, "power", 0) &&
+           !remote_move(&tv, "x:z", 0));
+    order_is(&tv, "x:b power x:a mute x:c");
+}
+
 #define TAG4 "04:A2:3B:91"
 #define TAG7 "04:A2:3B:91:5C:12:80"
 #define TAG10 "04:A2:3B:91:5C:12:80:01:FF:00"
@@ -1970,6 +2135,10 @@ int main(void)
     test_learning();
     test_files();
     test_damaged();
+    test_copy_files();
+    test_copy();
+    test_copy_names();
+    test_move();
     test_hostile();
     test_tags();
     test_flip_and_tag_files();

@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #define SLOTS(a) a, sizeof a / sizeof a[0]
 
@@ -572,6 +573,8 @@ bool remote_set(Remote *r, const char *id, const Signal *s, int count)
         b = &r->buttons[r->count++];
         strcpy(b->id, id);
     }
+    b->sends = 0;   // taught, it is this remote's own
+    b->repeats = false;
     b->count = (uint8_t)count;
     b->next = 0;
     for (int i = 0; i < count; i++) b->signal[i] = s[i];
@@ -584,6 +587,116 @@ bool remote_remove(Remote *r, const char *id)
     if (!b) return false;
     r->count--;
     memmove(b, b + 1, (size_t)(&r->buttons[r->count] - b) * sizeof *b);
+    return true;
+}
+
+// Some bytes of the file text; not NUL-terminated.
+typedef struct { const char *p; size_t len; } Span;
+
+// 1 to 24 bytes of printable ASCII
+static bool is_label(Span s)
+{
+    if (!s.len || s.len >= LABEL_MAX) return false;
+    for (size_t i = 0; i < s.len; i++)
+        if (s.p[i] < 0x20 || s.p[i] > 0x7E) return false;
+    return true;
+}
+
+int button_sends(const Remote *r, const Button *b) { return b->sends ? b->sends : r->sends; }
+
+const char *button_label(Kind kind, const char *id)
+{
+    if (!strncmp(id, "x:", 2)) return id + 2;
+    const Slot *s = find_slot(kind, id);
+    return s ? s->label : id;
+}
+
+// A slot of the kind, or "x:" and a name a file can hold.
+static bool id_valid(Kind kind, const char *id)
+{
+    if (strncmp(id, "x:", 2)) return find_slot(kind, id) != NULL;
+    return is_label((Span){id + 2, strlen(id + 2)});
+}
+
+bool remote_copy(Remote *r, const char *id, const Remote *from, int at)
+{
+    if (at < 0 || at >= from->count || !id_valid(r->kind, id)) return false;
+    Button *b = remote_button(r, id);
+    if (!b) {
+        if (r->count >= BUTTONS_MAX) return false;
+        b = &r->buttons[r->count++];
+    }
+    const Button *source = &from->buttons[at];
+    const Slot *slot = find_slot(from->kind, source->id);
+    bool repeats = slot ? slot->repeats : source->repeats;
+    uint8_t sends = (uint8_t)button_sends(from, source);
+    memmove(b, source, sizeof *b);   // it may be itself
+    snprintf(b->id, sizeof b->id, "%s", id);
+    b->next = 0;
+    b->sends = sends;
+    b->repeats = repeats && !strncmp(id, "x:", 2);
+    return true;
+}
+
+bool remote_name_taken(const Remote *r, const char *name, const char *own)
+{
+    for (int i = 0; i < r->count; i++) {
+        const char *id = r->buttons[i].id;
+        if (!strncmp(id, "x:", 2) && strcmp(id, own) && !strcasecmp(id + 2, name)) return true;
+    }
+    for (int i = 0; i < LAYOUTS[r->kind].count; i++)
+        if (!strcasecmp(LAYOUTS[r->kind].slots[i].label, name)) return true;
+    return false;
+}
+
+// "<front> <label><end>" in the room a name has: front gives way first, then label.
+static void compose(char out[LABEL_MAX], const char *front, const char *label, const char *end)
+{
+    int room = LABEL_MAX - 1 - (int)strlen(end), left = room - (int)strlen(label) - 1;
+    int cut = (int)strlen(front) < left ? (int)strlen(front) : left;
+    while (cut > 0 && front[cut - 1] == ' ') cut--;
+    if (cut > 0) snprintf(out, LABEL_MAX, "%.*s %s%s", cut, front, label, end);
+    else {
+        cut = (int)strlen(label) < room ? (int)strlen(label) : room;
+        while (cut > 0 && label[cut - 1] == ' ') cut--;
+        snprintf(out, LABEL_MAX, "%.*s%s", cut, label, end);
+    }
+}
+
+void copy_name(const Remote *r, const Remote *from, int at, char out[LABEL_MAX])
+{
+    const char *label = button_label(from->kind, from->buttons[at].id);
+    snprintf(out, LABEL_MAX, "%s", label);
+    if (!remote_name_taken(r, out, "")) return;
+    compose(out, from->name, label, "");
+    for (int i = 2; remote_name_taken(r, out, ""); i++) {
+        char number[16];
+        snprintf(number, sizeof number, " %d", i);
+        compose(out, from->name, label, number);
+    }
+}
+
+// The index of the named button at that place among them, or -1.
+static int named_at(const Remote *r, int place)
+{
+    for (int i = 0; i < r->count; i++)
+        if (!strncmp(r->buttons[i].id, "x:", 2) && !place--) return i;
+    return -1;
+}
+
+bool remote_move(Remote *r, const char *id, int place)
+{
+    static Button spare;   // about 2 KB: not for the stack
+    int from = 0, at;
+    while ((at = named_at(r, from)) >= 0 && strcmp(r->buttons[at].id, id)) from++;
+    if (at < 0 || place < 0 || named_at(r, place) < 0) return false;
+    // one place at a time, past its neighbour among the named ones: the others stay where they are
+    for (int step = place > from ? 1 : -1; from != place; from += step) {
+        int a = named_at(r, from), b = named_at(r, from + step);
+        spare = r->buttons[a];
+        r->buttons[a] = r->buttons[b];
+        r->buttons[b] = spare;
+    }
     return true;
 }
 
@@ -672,6 +785,8 @@ size_t remote_format(const Remote *r, char *out, size_t cap)
     for (int i = 0; i < r->count; i++) {
         const Button *b = &r->buttons[i];
         put(&w, "button %s\n", b->id);
+        // of a copied one only, so that a remote without any stays readable by version 1.0
+        if (b->sends) put(&w, "sends %d%s\n", b->sends, b->repeats ? " repeat" : "");
         for (int j = 0; j < b->count; j++) {
             put(&w, "raw");
             for (int k = 0; k < b->signal[j].n; k++) put(&w, " %u", (unsigned)b->signal[j].us[k]);
@@ -681,9 +796,6 @@ size_t remote_format(const Remote *r, char *out, size_t cap)
     put(&w, "end\n");
     return w.full ? 0 : w.len;
 }
-
-// Some bytes of the file text; not NUL-terminated.
-typedef struct { const char *p; size_t len; } Span;
 
 // Takes the next line, without its newline. false if no newline is left.
 static bool next_line(Span *text, Span *line)
@@ -727,15 +839,6 @@ static bool number(Span *line, uint32_t max, uint32_t *out)
     line->p += i;
     line->len -= i;
     *out = value;
-    return true;
-}
-
-// 1 to 24 bytes of printable ASCII
-static bool is_label(Span s)
-{
-    if (!s.len || s.len >= LABEL_MAX) return false;
-    for (size_t i = 0; i < s.len; i++)
-        if (s.p[i] < 0x20 || s.p[i] > 0x7E) return false;
     return true;
 }
 
@@ -809,6 +912,17 @@ static bool parse_raw(Signal *s, Span line)
     return s->n > 0;
 }
 
+// A copied button's line before its raw ones: "sends 1" or "sends 3", with " repeat" after it when
+// holding the button repeats it.
+static bool parse_sends(Button *b, Span line)
+{
+    uint32_t sends;
+    if (!number(&line, 3, &sends) || (sends != 1 && sends != 3)) return false;
+    b->sends = (uint8_t)sends;
+    b->repeats = is(line, " repeat");
+    return b->repeats || !line.len;
+}
+
 static bool parse(Remote *r, Span text)
 {
     if (!parse_header(r, &text) || !parse_extras(r, &text)) return false;
@@ -818,6 +932,10 @@ static bool parse(Remote *r, Span text)
         if (skip(&line, "raw")) {
             if (!b || b->count >= 2 || !parse_raw(&b->signal[b->count], line)) return false;
             b->count++;
+            continue;
+        }
+        if (b && !b->count && !b->sends && skip(&line, "sends ")) {
+            if (!parse_sends(b, line)) return false;
             continue;
         }
         if (b && !b->count) return false;
