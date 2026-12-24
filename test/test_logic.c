@@ -473,32 +473,50 @@ static void test_buttons(void)
     assert(made.count == BUTTONS_MAX - 1);
 }
 
-// On the 410 x 502 screen and inside the arcs of its 114 px corners.
+// On the 502 x 410 canvas and inside the arcs of its 114 px corners.
 static bool in_glass(int x, int y)
 {
-    if (x < 0 || x > 410 || y < 0 || y > 502) return false;
-    int dx = x < 114 ? 114 - x : x > 296 ? x - 296 : 0;
-    int dy = y < 114 ? 114 - y : y > 388 ? y - 388 : 0;
+    if (x < 0 || x > 502 || y < 0 || y > 410) return false;
+    int dx = x < 114 ? 114 - x : x > 388 ? x - 388 : 0;
+    int dy = y < 114 ? 114 - y : y > 296 ? y - 296 : 0;
     return !dx || !dy || dx * dx + dy * dy <= 114 * 114;
 }
 
-// Big enough to touch, below the title, on the glass and apart from the others.
+// The back arrow's target, in the strip above the buttons.
+static const Placed ARROW = {NULL, 114, 0, 88, 88};
+
+static bool inside(const Placed *a)
+{
+    return in_glass(a->x, a->y) && in_glass(a->x + a->w, a->y) &&
+           in_glass(a->x, a->y + a->h) && in_glass(a->x + a->w, a->y + a->h);
+}
+
+static bool spaced(const Placed *a, const Placed *b)
+{
+    return a->x + a->w + 8 <= b->x || b->x + b->w + 8 <= a->x ||
+           a->y + a->h + 8 <= b->y || b->y + b->h + 8 <= a->y;
+}
+
+// Big enough to touch, below the title, on the glass and apart from the others and the arrow.
 static void check_page(const Placed *p, int n)
 {
+    assert(inside(&ARROW));
     for (int i = 0; i < n; i++) {
         const Placed *a = &p[i];
-        assert(a->w >= 88 && a->h >= 88 && a->h <= 140 && a->y >= 92);
-        assert(in_glass(a->x, a->y) && in_glass(a->x + a->w, a->y));
-        assert(in_glass(a->x, a->y + a->h) && in_glass(a->x + a->w, a->y + a->h));
-        for (int j = 0; j < n; j++) {
-            const Placed *b = &p[j];
-            if (i == j) continue;
-            assert(a->x + a->w + 8 <= b->x || b->x + b->w + 8 <= a->x ||
-                   a->y + a->h + 8 <= b->y || b->y + b->h + 8 <= a->y);
-            // only a button with no other beside it is wider than 190
-            if (a->w > 190) assert(a->y + a->h <= b->y || b->y + b->h <= a->y);
-        }
+        assert(a->w >= 88 && a->h >= 88 && a->w <= 304 && a->h <= 148);
+        assert(a->y >= 92 && a->y + a->h <= 396);
+        assert(inside(a) && spaced(a, &ARROW));
+        for (int j = 0; j < i; j++) assert(spaced(a, &p[j]));
     }
+}
+
+static bool in_rocker(const Placed *p)
+{
+    static const char *const ids[] = {"vol_up", "vol_down", "ch_up", "ch_down", "bass_up", "bass_down",
+                                      "speed_up", "speed_down", "brighter", "dimmer"};
+    for (size_t i = 0; p->slot && i < sizeof ids / sizeof ids[0]; i++)
+        if (!strcmp(p->slot->id, ids[i])) return true;
+    return false;
 }
 
 // Makes r a remote with the slots in mask, and one named button if extra. Signals stay empty.
@@ -563,8 +581,8 @@ static void test_layouts(void)
                 unsigned seen = 0;
                 for (int page = 0; page < pages; page++) {
                     int n = layout_place(&made, page, p);
-                    assert(n > 0 && n <= PLACED_MAX);
                     bool more = extra || page + 1 < pages;
+                    assert(n > more && n <= PLACED_MAX);   // never a page with only More
                     assert(!p[n - 1].slot == more);
                     for (int i = 0; i < n - more; i++) {
                         assert(p[i].slot >= l->slots && p[i].slot < l->slots + l->count);
@@ -572,15 +590,17 @@ static void test_layouts(void)
                         assert((mask & bit) && !(seen & bit));
                         seen |= bit;
                     }
-                    // More is at the bottom, and nothing there is to its right
+                    // Apart from the rockers at the sides, More is lowest and nothing is to its right
                     if (more)
                         for (int i = 0; i < n - 1; i++) {
+                            if (in_rocker(&p[i])) continue;
                             assert(p[i].y + p[i].h <= p[n - 1].y + p[n - 1].h);
                             if (p[i].y + p[i].h > p[n - 1].y) assert(p[i].x < p[n - 1].x);
                         }
                     check_page(p, n);
                 }
                 assert(seen == mask);
+                assert(k == TV || pages <= 1);
                 assert(!layout_place(&made, pages, p) && !layout_place(&made, -1, p));
             }
         }
@@ -612,43 +632,90 @@ static int page_of(Kind kind, const char *learned, int page, const char *ids, Pl
 #define ABOVE(a, b) assert(placed(p, n, a)->y + placed(p, n, a)->h < placed(p, n, b)->y)
 #define TV_ALL "power input mute back up home left ok right menu down vol_up vol_down ch_up ch_down"
 
+static const Placed *more_of(const Placed *p, int n) { assert(!p[n - 1].slot); return &p[n - 1]; }
+
+#define AT(id) placed(p, n, id)
+#define SAME_X(a, b) assert(AT(a)->x == AT(b)->x)
+#define SAME_Y(a, b) assert(AT(a)->y == AT(b)->y)
+// a column from the top of the content to its bottom
+#define TALL(up, down) do { SAME_X(up, down); ABOVE(up, down); \
+    assert(AT(up)->y == 96 && AT(down)->y + AT(down)->h == 396); } while (0)
+
 static void test_arrangement(void)
 {
     Placed p[PLACED_MAX], q[PLACED_MAX];
     int n = page_of(TV, TV_ALL, 0, "power input mute vol_up vol_down ch_up ch_down back home", p);
     assert(layout_pages(&made) == 2);
-    LEFT_OF("power", "input"); LEFT_OF("input", "mute");
-    LEFT_OF("vol_up", "ch_up"); ABOVE("vol_up", "vol_down"); ABOVE("ch_up", "ch_down");
-    LEFT_OF("back", "home"); ABOVE("power", "vol_up"); ABOVE("vol_down", "back");
-    assert(placed(p, n, "vol_up")->h > 88 || placed(p, n, "vol_up")->w > 124);
+    TALL("vol_up", "vol_down"); TALL("ch_up", "ch_down");
+    LEFT_OF("vol_up", "power"); LEFT_OF("power", "input"); LEFT_OF("input", "ch_up");
+    LEFT_OF("back", "home"); SAME_Y("back", "home"); ABOVE("power", "back"); ABOVE("back", "mute");
+    assert(more_of(p, n)->x > AT("mute")->x && more_of(p, n)->y == AT("mute")->y);
 
     n = page_of(TV, TV_ALL, 1, "up left ok right down menu", p);
     ABOVE("up", "ok"); ABOVE("ok", "down"); LEFT_OF("left", "ok"); LEFT_OF("ok", "right");
-    assert(placed(p, n, "up")->x == placed(p, n, "ok")->x && placed(p, n, "down")->x == placed(p, n, "ok")->x);
-    assert(placed(p, n, "left")->y == placed(p, n, "right")->y);
+    SAME_X("up", "ok"); SAME_X("down", "ok"); SAME_Y("left", "right"); SAME_X("menu", "left"); SAME_Y("menu", "down");
+    assert(abs(AT("ok")->w - AT("ok")->h) <= 18);
 
-    // one page when it all fits
+    // Menu joins page 1 when there is room for it
     page_of(TV, "power input mute back home menu vol_up vol_down ch_up ch_down", 0,
             "power input mute back home menu vol_up vol_down ch_up ch_down", p);
     assert(layout_pages(&made) == 1);
-    n = page_of(TV, "power input up down left right ok back home", 0,
-                "power input up down left right ok back home", p);
+
+    // without volume and channel, everything else fits beside the cross
+    n = page_of(TV, "power input mute up down left right ok back home menu", 0,
+                "power input mute up down left right ok back home menu", p);
     assert(layout_pages(&made) == 1);
-    LEFT_OF("back", "home"); ABOVE("power", "up");
+    LEFT_OF("power", "back"); SAME_X("power", "input"); SAME_X("power", "mute");
 
-    // the cross is about square, and a More with no row to join sits at the bottom right
-    n = page_of(TV, TV_ALL, 1, "up left ok right down menu", p);
-    assert(abs(placed(p, n, "ok")->w - placed(p, n, "ok")->h) <= 2);
-    learn(&made, FAN, mask_of(FAN, "power speed_up speed_down speed_1 speed_2 speed_3 swing timer"), true);
-    for (int page = 0; page < 2; page++) {
-        n = layout_place(&made, page, p);
-        assert(!p[n - 1].slot && p[n - 1].y + p[n - 1].h == 484 && p[n - 1].x > 205);
-    }
+    LEFT_OF("back", "up"); LEFT_OF("up", "home"); ABOVE("back", "left"); ABOVE("left", "menu");
 
-    // volume alone is a large rocker
+    // the column beside the cross starts level with it
+    n = page_of(TV, "power input up down left right ok back home", 0, "power input up down left right ok back home", p);
+    SAME_Y("power", "back"); SAME_Y("input", "left");
+
+    // one rocker leaves room for the cross
+    n = page_of(TV, "vol_up vol_down up down left right ok", 0, "vol_up vol_down up down left right ok", p);
+    TALL("vol_up", "vol_down"); LEFT_OF("vol_up", "left");
+
+    // volume alone is a large rocker in the middle
     n = page_of(TV, "vol_up vol_down", 0, "vol_up vol_down", p);
-    ABOVE("vol_up", "vol_down");
-    assert(p[0].w >= 280 && p[0].h == 140 && p[1].w == p[0].w && p[1].h == 140);
+    TALL("vol_up", "vol_down");
+    assert(AT("vol_up")->w >= 160 && AT("vol_up")->x + AT("vol_up")->w / 2 == 251);
+
+    // a single button sits in the middle
+    n = page_of(TV, "power", 0, "power", p);
+    assert(abs(2 * p[0].x + p[0].w - 502) <= 1 && abs(2 * p[0].y + p[0].h - 492) <= 1);
+
+    n = page_of(SOUNDBAR, "power input mute vol_up vol_down bass_up bass_down play", 0,
+                "power input mute vol_up vol_down bass_up bass_down play", p);
+    TALL("vol_up", "vol_down"); TALL("bass_up", "bass_down"); LEFT_OF("vol_up", "play"); LEFT_OF("play", "bass_up");
+    assert(AT("play")->w >= 170);   // "Play/Pause" fits
+    n = page_of(FAN, "power speed_up speed_down speed_1 speed_2 speed_3 swing timer", 0,
+                "power speed_up speed_down speed_1 speed_2 speed_3 swing timer", p);
+    TALL("speed_up", "speed_down"); LEFT_OF("speed_up", "speed_1");
+    LEFT_OF("speed_1", "speed_2"); LEFT_OF("speed_2", "speed_3");
+    n = page_of(LIGHTS, "on off brighter dimmer warmer cooler", 0, "on off brighter dimmer warmer cooler", p);
+    TALL("brighter", "dimmer"); LEFT_OF("brighter", "on"); LEFT_OF("on", "off"); LEFT_OF("warmer", "cooler");
+    assert(AT("warmer")->w >= 120 && AT("cooler")->w >= 120 && AT("brighter")->w >= 120);
+
+    // with a named button, the other kinds still keep everything on one page
+    static const struct { Kind kind; const char *ids; } named[] = {
+        {FAN, "power speed_up speed_down speed_1 speed_2 speed_3 swing timer"},
+        {SOUNDBAR, "power input mute vol_up vol_down bass_up bass_down play"},
+        {LIGHTS, "on off brighter dimmer warmer cooler"},
+    };
+    for (size_t i = 0; i < sizeof named / sizeof named[0]; i++) {
+        unsigned mask = mask_of(named[i].kind, named[i].ids), seen = 0;
+        learn(&made, named[i].kind, mask, true);
+        assert(layout_pages(&made) == 1);
+        n = layout_place(&made, 0, p);
+        more_of(p, n);
+        for (int j = 0; j < n - 1; j++) seen |= 1u << (p[j].slot - LAYOUTS[named[i].kind].slots);
+        assert(seen == mask && p[n - 1].y + p[n - 1].h == 396);
+        // More does not squeeze the grid into more columns, so long labels still fit
+        if (named[i].kind == LIGHTS)
+            assert(AT("warmer")->w >= 120 && AT("cooler")->w >= 120 && AT("brighter")->w >= 120);
+    }
 
     // the order in which buttons were learned does not move them
     learn(&made, TV, mask_of(TV, TV_ALL), true);
@@ -664,14 +731,6 @@ static void test_arrangement(void)
         for (int i = 0; i < n; i++)
             assert(p[i].slot == q[i].slot && p[i].x == q[i].x && p[i].y == q[i].y && p[i].w == q[i].w && p[i].h == q[i].h);
     }
-
-    n = page_of(SOUNDBAR, "vol_up vol_down bass_up bass_down", 0, "vol_up vol_down bass_up bass_down", p);
-    LEFT_OF("vol_up", "bass_up"); ABOVE("vol_up", "vol_down"); ABOVE("bass_up", "bass_down");
-    n = page_of(FAN, "speed_up speed_down speed_1 speed_2 speed_3", 0,
-                "speed_up speed_down speed_1 speed_2 speed_3", p);
-    ABOVE("speed_up", "speed_down"); LEFT_OF("speed_1", "speed_2"); LEFT_OF("speed_2", "speed_3");
-    n = page_of(LIGHTS, "on off brighter dimmer warmer cooler", 0, "on off brighter dimmer warmer cooler", p);
-    LEFT_OF("on", "off"); ABOVE("brighter", "dimmer"); LEFT_OF("warmer", "cooler");
 }
 
 static void keys(Kind kind, const char *learned, const char *up, const char *down, const char *left,

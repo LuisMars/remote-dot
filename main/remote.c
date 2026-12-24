@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "remote.h"
 
+#include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -40,73 +41,89 @@ const Layout LAYOUTS[KIND_COUNT] = {
     [OTHER]    = {"other",    "Other",    NULL, 0},
 };
 
-// The screen is 410 x 502 with 114 px corners. The arrow and title are above TOP, and 3 buttons of
-// 96 px still fit across the glass at BOTTOM.
-#define SCREEN_W 410
-#define SCREEN_H 502
+// The canvas is 502 x 410 with 114 px corners, the Dot held sideways. The arrow and title are above TOP
+// (8 px above, so that the arrow's target is clear of the buttons), and four columns of 88 px still fit
+// across the glass at BOTTOM.
+#define SCREEN_W 502
+#define SCREEN_H 410
 #define CORNER   114
-#define TOP       92
-#define BOTTOM   484
+#define TOP       96
+#define BOTTOM   396
+#define HEIGHT   (BOTTOM - TOP)
 #define SIDE      10
 #define GAP        8
-#define MIN_SIZE  88
-#define MAX_W    190
-#define LONE_W   304   // a button with a row to itself
-#define ROCKER_H 140   // volume, channel and the like
-#define PAD_H    112   // about square: the cross stops short of the narrow end of the glass
-#define ROW_H    104
-#define AIR       24   // the most spare height put between two groups
-#define ROW_MAX    3
+#define MAX_W    170   // one column of several
+#define LONE_W   190   // the only column
+#define WIDE_W   304   // a button with a row to itself
+#define PAD_W    112
+#define PAD_H    112
+#define ROW_H    112   // a row with no rocker beside it
+#define TALL_H   148   // half a rocker
+#define GRID_COLS  4
+#define GRID_ROWS  3
 #define GROUP_MAX  6
 #define GROUP_IDS  5
+#define CENTER_ROWS 4
 
-// A ROW shares its width. STACK groups in one band are columns side by side, each top to bottom.
-// PAD is the arrow cross.
-typedef enum { ROW, STACK, PAD } Shape;
-// Groups of one band are shown together; bands go down the screen.
-typedef struct { uint8_t band, shape; const char *id[GROUP_IDS]; } Group;
+// Volume is a tall column on the left, channel one on the right. The arrows make a cross; everything
+// else (CELLS) makes rows between the columns.
+typedef enum { CELLS, LEFT, RIGHT, PAD } Shape;
+typedef struct { uint8_t shape; const char *id[GROUP_IDS]; } Group;
 
 // In priority order: the first to stay on page 1.
 static const Group GROUPS[KIND_COUNT][GROUP_MAX] = {
     [TV] = {
-        {0, ROW,   {"power", "input", "mute"}},
-        {1, STACK, {"vol_up", "vol_down"}},
-        {1, STACK, {"ch_up", "ch_down"}},
-        {3, ROW,   {"back", "home"}},
-        {2, PAD,   {"up", "left", "ok", "right", "down"}},
-        {3, ROW,   {"menu"}},
+        {CELLS, {"power", "input", "mute"}},
+        {LEFT,  {"vol_up", "vol_down"}},
+        {RIGHT, {"ch_up", "ch_down"}},
+        {CELLS, {"back", "home"}},
+        {PAD,   {"up", "left", "ok", "right", "down"}},
+        {CELLS, {"menu"}},
     },
     [SOUNDBAR] = {
-        {0, ROW,   {"power", "input", "mute"}},
-        {1, STACK, {"vol_up", "vol_down"}},
-        {1, STACK, {"bass_up", "bass_down"}},
-        {2, ROW,   {"play"}},
+        {CELLS, {"power", "input", "mute"}},
+        {LEFT,  {"vol_up", "vol_down"}},
+        {RIGHT, {"bass_up", "bass_down"}},
+        {CELLS, {"play"}},
     },
     [FAN] = {
-        {0, ROW,   {"power", "swing", "timer"}},
-        {1, STACK, {"speed_up", "speed_down"}},
-        {2, ROW,   {"speed_1", "speed_2", "speed_3"}},
+        {CELLS, {"power", "swing", "timer"}},
+        {LEFT,  {"speed_up", "speed_down"}},
+        {CELLS, {"speed_1", "speed_2", "speed_3"}},
     },
     [LIGHTS] = {
-        {0, ROW,   {"on", "off"}},
-        {1, STACK, {"brighter", "dimmer"}},
-        {2, ROW,   {"warmer", "cooler"}},
+        {CELLS, {"on", "off"}},
+        {LEFT,  {"brighter", "dimmer"}},
+        {CELLS, {"warmer", "cooler"}},
     },
 };
 
-// Where the cross puts its buttons, in thirds. The corners take the row that follows the pad.
+// The rows between the columns, top to bottom. An arrow is in one only when it has no cross.
+static const char *const CENTER[KIND_COUNT][CENTER_ROWS][GROUP_IDS] = {
+    [TV]       = {{"power", "input"}, {"back", "home"}, {"up", "left", "ok", "right", "down"}, {"mute", "menu"}},
+    [SOUNDBAR] = {{"power", "input"}, {"play"}, {"mute"}},
+    [FAN]      = {{"power", "swing", "timer"}, {"speed_1", "speed_2", "speed_3"}},
+    [LIGHTS]   = {{"on", "off"}, {"warmer", "cooler"}},
+};
+
+// Where the cross puts its buttons, in thirds. Its corners take Back, Home, Menu and More.
 typedef struct { const char *id; uint8_t col, row; } Cell;
 static const Cell CROSS[] = {{"up", 1, 0}, {"left", 0, 1}, {"ok", 1, 1}, {"right", 2, 1}, {"down", 1, 2}};
-static const Cell CORNERS[] = {{"back", 0, 0}, {"home", 2, 0}, {"menu", 0, 2}, {NULL, 2, 2}};   // NULL: More
+static const Cell CORNERS[] = {{"back", 0, 0}, {"home", 2, 0}, {"menu", 0, 2}};
 
-static const Cell *cell_of(const Cell *cells, int n, const Slot *s)
+static int least(int a, int b) { return a < b ? a : b; }
+static int most(int a, int b) { return a > b ? a : b; }
+
+static const Slot MORE;   // stands for the More button while arranging
+
+static const Cell *cell_of(const Cell *cells, int n, const char *id)
 {
     for (int i = 0; i < n; i++)
-        if (s ? cells[i].id && !strcmp(cells[i].id, s->id) : !cells[i].id) return &cells[i];
+        if (!strcmp(cells[i].id, id)) return &cells[i];
     return NULL;
 }
 
-#define IN(cells, s) cell_of(cells, sizeof cells / sizeof cells[0], s)
+#define IN(cells, id) cell_of(cells, sizeof cells / sizeof cells[0], id)
 
 // remote_button takes a Remote it may hand out for writing; this only asks.
 static bool learned(const Remote *r, const char *id) { return remote_button((Remote *)r, id) != NULL; }
@@ -118,101 +135,106 @@ static const Slot *find_slot(Kind kind, const char *id)
     return NULL;
 }
 
-// What one page shows in one band. A NULL item is More.
+// The learned slots, where the two tables have them; NULL where nothing was learned.
 typedef struct {
-    Shape shape;
-    int n, rows;
-    const Slot *item[PLACED_MAX];
-    uint8_t col[PLACED_MAX], row[PLACED_MAX];   // STACK and PAD
-    int cols;                                   // STACK
-} Band;
+    Kind kind;
+    const Slot *group[GROUP_MAX][GROUP_IDS], *center[CENTER_ROWS][GROUP_IDS];
+} Learned;
 
-typedef struct { int count; Band band[GROUP_MAX + 1]; } Page;
+// What one page shows.
+typedef struct {
+    const Slot *rocker[2][2];                 // left and right, top to bottom
+    int rockers[2];
+    bool cross;
+    const Slot *pad[3][3];                    // by row and column
+    const Slot *other[GRID_ROWS * GRID_COLS]; // beside the cross, a column of their own
+    int others;
+    const Slot *cell[CENTER_ROWS + 1][GRID_COLS];
+    int len[CENTER_ROWS + 1], rows;           // without a cross
+} Page;
 
-// The learned slots, where their groups have them; NULL where nothing was learned.
-typedef struct { Kind kind; const Slot *slot[GROUP_MAX][GROUP_IDS]; } Learned;
+static unsigned bit_of(Kind kind, const Slot *s) { return 1u << (s - LAYOUTS[kind].slots); }
 
-// Collects the learned buttons of the groups in mask into bands, adds More, and reports whether they
-// fit at the smallest size.
+// The columns of the cross: only the middle one, when nothing is to its sides.
+static int cross_columns(const Page *page)
+{
+    for (int row = 0; row < 3; row++)
+        if (page->pad[row][0] || page->pad[row][2]) return 3;
+    return 1;
+}
+
+// Sorts the learned buttons of the groups in mask into columns, cross and rows, adds More, and reports
+// whether they fit at the smallest size.
 static bool arrange(const Learned *have, unsigned mask, bool more, Page *page)
 {
     memset(page, 0, sizeof *page);
-    for (int b = 0; b < GROUP_MAX; b++) {
-        Band *band = &page->band[page->count];
-        for (int g = 0; g < GROUP_MAX; g++) {
-            const Group *group = &GROUPS[have->kind][g];
-            if (!(mask >> g & 1) || group->band != b) continue;
-            int in_column = 0;
+    unsigned on = 0;
+    int arrows = 0;
+    for (int g = 0; g < GROUP_MAX; g++) {
+        if (!(mask >> g & 1)) continue;
+        int shape = GROUPS[have->kind][g].shape;
+        for (int i = 0; i < GROUP_IDS; i++) {
+            const Slot *s = have->group[g][i];
+            if (!s) continue;
+            on |= bit_of(have->kind, s);
+            if (shape == LEFT || shape == RIGHT) page->rocker[shape - LEFT][page->rockers[shape - LEFT]++] = s;
+            if (shape == PAD) arrows++;
+        }
+    }
+    page->cross = arrows > 1;
+
+    for (int row = 0; row < CENTER_ROWS; row++) {
+        int n = 0;
+        for (int i = 0; i < GROUP_IDS; i++) {
+            const Slot *s = have->center[row][i];
+            if (!s || !(on & bit_of(have->kind, s))) continue;
+            if (!page->cross) {
+                page->cell[page->rows][n++] = s;
+                continue;
+            }
+            const Cell *corner = IN(CORNERS, s->id);
+            if (corner) page->pad[corner->row][corner->col] = s;
+            else if (!IN(CROSS, s->id)) page->other[page->others++] = s;
+        }
+        if (n) page->len[page->rows++] = n;
+    }
+
+    int columns = (page->rockers[0] > 0) + (page->rockers[1] > 0);
+    if (page->cross) {
+        for (int g = 0; g < GROUP_MAX; g++)
             for (int i = 0; i < GROUP_IDS; i++) {
-                if (!have->slot[g][i]) continue;
-                band->shape = (Shape)group->shape;
-                band->col[band->n] = (uint8_t)band->cols;
-                band->row[band->n] = (uint8_t)in_column++;
-                band->item[band->n++] = have->slot[g][i];
+                const Slot *s = have->group[g][i];
+                if (!(mask >> g & 1) || GROUPS[have->kind][g].shape != PAD || !s) continue;
+                const Cell *cell = IN(CROSS, s->id);
+                page->pad[cell->row][cell->col] = s;
             }
-            if (!in_column) continue;
-            band->cols++;
-            if (in_column > band->rows) band->rows = in_column;
-        }
-        if (!band->n) continue;
-        if (band->shape == PAD && band->n < 2) band->shape = ROW;
-        if (band->shape == ROW) band->rows = 1;
-        page->count++;
+        if (more) page->pad[2][2] = &MORE;
+        return page->others <= GRID_ROWS && columns + cross_columns(page) + (page->others > 0) <= GRID_COLS;
     }
 
-    Band *pad = NULL;
-    for (int b = 0; b < page->count; b++) {
-        Band *band = &page->band[b];
-        if (band->shape == PAD) {
-            pad = band;
-            for (int i = 0; i < pad->n; i++) {
-                const Cell *cell = IN(CROSS, pad->item[i]);
-                pad->col[i] = cell->col;
-                pad->row[i] = cell->row;
-            }
-        } else if (pad && band->shape == ROW) {
-            int i = 0;
-            while (i < band->n && IN(CORNERS, band->item[i])) i++;
-            if (i < band->n) continue;
-            for (i = 0; i < band->n; i++) {
-                const Cell *cell = IN(CORNERS, band->item[i]);
-                pad->item[pad->n] = band->item[i];
-                pad->col[pad->n] = cell->col;
-                pad->row[pad->n++] = cell->row;
-            }
-            memmove(band, band + 1, (size_t)(--page->count - b) * sizeof *band);
-            b--;
-        }
-    }
-
+    int room = least(3, GRID_COLS - columns);
     if (more) {
-        Band *last = page->count ? &page->band[page->count - 1] : NULL;
-        if (pad) {
-            const Cell *cell = IN(CORNERS, NULL);
-            pad->col[pad->n] = cell->col;
-            pad->row[pad->n] = cell->row;
-            pad->item[pad->n++] = NULL;
-        } else if (last && last->shape == ROW && last->n < ROW_MAX) {
-            last->item[last->n++] = NULL;
-        } else {
-            page->band[page->count++] = (Band){.shape = ROW, .n = 1, .rows = 1};
+        int widest = 2;   // More may sit beside a button, but does not add a column to the grid
+        for (int row = 0; row < page->rows; row++) widest = most(widest, page->len[row]);
+        if (page->rows && page->len[page->rows - 1] < least(room, widest)) page->cell[page->rows - 1][page->len[page->rows - 1]++] = &MORE;
+        else {
+            page->cell[page->rows][0] = &MORE;
+            page->len[page->rows++] = 1;
         }
     }
-
-    // the cross closes up rows that hold nothing
-    if (pad) {
-        unsigned used = 0;
-        for (int i = 0; i < pad->n; i++) used |= 1u << pad->row[i];
-        for (int i = 0; i < pad->n; i++) pad->row[i] = (uint8_t)__builtin_popcount(used & ((1u << pad->row[i]) - 1));
-        pad->rows = __builtin_popcount(used);
+    // too many rows: join neighbours that fit in one, from the bottom
+    for (int row = page->rows - 2; row >= 0 && page->rows > GRID_ROWS; row--) {
+        if (page->len[row] + page->len[row + 1] > room) continue;
+        for (int i = 0; i < page->len[row + 1]; i++) page->cell[row][page->len[row]++] = page->cell[row + 1][i];
+        for (int next = row + 1; next < page->rows - 1; next++) {
+            memcpy(page->cell[next], page->cell[next + 1], sizeof page->cell[0]);
+            page->len[next] = page->len[next + 1];
+        }
+        page->rows--;
     }
-
-    int rows = 0;
-    for (int b = 0; b < page->count; b++) {
-        if (page->band[b].shape == ROW && page->band[b].n > ROW_MAX) return false;
-        rows += page->band[b].rows;
-    }
-    return rows * MIN_SIZE + (rows - 1) * GAP <= BOTTOM - TOP;
+    for (int row = 0; row < page->rows; row++)
+        if (page->len[row] > room) return false;
+    return page->rows <= GRID_ROWS;
 }
 
 // Splits the learned slots into pages; returns how many, and the arrangement of the one asked for.
@@ -229,7 +251,12 @@ static int paginate(const Remote *r, int want, Page *page)
     for (int g = 0; g < GROUP_MAX; g++)
         for (int i = 0; i < GROUP_IDS; i++) {
             const char *id = GROUPS[r->kind][g].id[i];
-            if (id && learned(r, id)) have.slot[g][i] = find_slot(r->kind, id);
+            if (id && learned(r, id)) have.group[g][i] = find_slot(r->kind, id);
+        }
+    for (int row = 0; row < CENTER_ROWS; row++)
+        for (int i = 0; i < GROUP_IDS; i++) {
+            const char *id = CENTER[r->kind][row][i];
+            if (id && learned(r, id)) have.center[row][i] = find_slot(r->kind, id);
         }
 
     unsigned all = (1u << GROUP_MAX) - 1, first = all;
@@ -239,8 +266,12 @@ static int paginate(const Remote *r, int want, Page *page)
         do first >>= 1;
         while (first && !arrange(&have, first, true, page));
     }
-    if (want == 0) arrange(&have, first, extra || pages == 2, page);
-    if (want == 1 && pages == 2) arrange(&have, all & ~first, extra, page);
+    if (want >= 0 && want < pages) {
+        bool fits = want ? arrange(&have, all & ~first, extra, page)
+                         : arrange(&have, first, extra || pages == 2, page);
+        assert(fits);   // page 1 was chosen to fit, and what it leaves over is less than a page
+        (void)fits;
+    }
     return pages;
 }
 
@@ -249,9 +280,6 @@ int layout_pages(const Remote *r)
     Page page;
     return paginate(r, -1, &page);
 }
-
-static int least(int a, int b) { return a < b ? a : b; }
-static int most(int a, int b) { return a > b ? a : b; }
 
 // How far in from each side the glass starts at height y.
 static int glass_inset(int y)
@@ -262,29 +290,19 @@ static int glass_inset(int y)
     return CORNER - dx;
 }
 
-// Gives each row its height and returns the spare height left over.
-static int row_heights(const Page *page, int height[GROUP_MAX + 1])
-{
-    int rows = 0;
-    for (int b = 0; b < page->count; b++) {
-        height[b] = MIN_SIZE;
-        rows += page->band[b].rows;
-    }
-    int spare = BOTTOM - TOP - rows * MIN_SIZE - (rows - 1) * GAP;
+typedef struct { Placed *out; int n; } Output;
 
-    // rockers grow first, then the cross, then plain rows
-    static const struct { Shape shape; int max; } GROW[] = {{STACK, ROCKER_H}, {PAD, PAD_H}, {ROW, ROW_H}};
-    for (size_t g = 0; g < sizeof GROW / sizeof GROW[0]; g++) {
-        int growing = 0;
-        for (int b = 0; b < page->count; b++)
-            if (page->band[b].shape == GROW[g].shape) growing += page->band[b].rows;
-        if (!growing) continue;
-        int add = least(spare / growing, GROW[g].max - MIN_SIZE);
-        for (int b = 0; b < page->count; b++)
-            if (page->band[b].shape == GROW[g].shape) height[b] += add;
-        spare -= add * growing;
-    }
-    return spare;
+static void put_button(Output *o, const Slot *s, int x, int y, int w, int h)
+{
+    o->out[o->n++] = (Placed){s == &MORE ? NULL : s, (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h};
+}
+
+// A rocker fills the height of the content; half of one is a single button in its middle.
+static void put_rocker(Output *o, const Slot *const *s, int n, int x, int w)
+{
+    int h = n == 2 ? least((HEIGHT - GAP) / 2, TALL_H) : TALL_H;
+    for (int i = 0; i < n; i++)
+        put_button(o, s[i], x, n == 2 ? TOP + i * (HEIGHT - h) : TOP + (HEIGHT - h) / 2, w, h);
 }
 
 int layout_place(const Remote *r, int want, Placed out[PLACED_MAX])
@@ -292,64 +310,85 @@ int layout_place(const Remote *r, int want, Placed out[PLACED_MAX])
     Page page;
     if (want < 0 || want >= paginate(r, want, &page)) return 0;
 
-    int height[GROUP_MAX + 1];
-    int spare = row_heights(&page, height);
-    int air = page.count > 1 ? least(spare / (page.count + 1), AIR) : 0;
-    int y = TOP + (spare - air * (page.count - 1)) / 2;
-    int n = 0;
-
-    for (int b = 0; b < page.count; b++) {
-        const Band *band = &page.band[b];
-        int h = height[b], band_h = band->rows * h + (band->rows - 1) * GAP;
-        bool lone_more = band->shape == ROW && band->n == 1 && !band->item[0];
-        if (lone_more) y = BOTTOM - h;   // More keeps its place when it has no row to join
-        int inset = most(SIDE, most(glass_inset(y), glass_inset(y + band_h)));
-        int width = SCREEN_W - 2 * inset;
-        int lone = least(width, LONE_W);
-
-        unsigned used = 0;
-        for (int i = 0; i < band->n; i++) used |= 1u << band->col[i];
-        bool column = (band->shape == STACK && band->cols == 1) || (band->shape == PAD && used == 1u << 1);
-        int cols = band->shape == ROW ? band->n : band->shape == PAD ? 3 : band->cols;
-        int w = least((width - (cols - 1) * GAP) / cols, MAX_W);
-        int left = (SCREEN_W - cols * w - (cols - 1) * GAP) / 2;
-
-        for (int i = 0; i < band->n; i++) {
-            Placed p = {band->item[i], 0, 0, (int16_t)w, (int16_t)h};
-            int col = band->shape == ROW ? i : band->col[i];
-            int py = y + (band->shape == ROW ? 0 : band->row[i] * (h + GAP));
-            if (band->shape == STACK) {
-                int in_column = 0;
-                for (int j = 0; j < band->n; j++) in_column += band->col[j] == col;
-                if (in_column == 1) {   // half a pair: one button in the middle of its column
-                    p.h = (int16_t)least(band_h, ROCKER_H);
-                    py = y + (band_h - p.h) / 2;
-                }
-            }
-            p.x = (int16_t)(left + col * (w + GAP));
-            if (column || (band->shape == ROW && band->n == 1)) {
-                p.w = (int16_t)lone;
-                p.x = (int16_t)((SCREEN_W - lone) / 2);
-                if (lone_more) {   // the right half, so that it stays at the bottom right
-                    p.w = (int16_t)((lone - GAP) / 2);
-                    p.x = (int16_t)((SCREEN_W + lone) / 2 - p.w);
-                }
-            }
-            p.y = (int16_t)py;
-            out[n++] = p;
-        }
-        y += band_h + GAP + air;
+    // how many rows and columns
+    int columns = (page.rockers[0] > 0) + (page.rockers[1] > 0);
+    int rows = page.rows, center = 0, used = 0;
+    if (page.cross) {
+        for (int row = 0; row < 3; row++)
+            if (page.pad[row][0] || page.pad[row][1] || page.pad[row][2]) used++;
+        rows = most(used, page.others);
+        center = cross_columns(&page);
+    } else {
+        for (int row = 0; row < rows; row++) center = most(center, page.len[row]);
     }
+    int total_columns = columns + center + (page.others > 0);
+
+    // the height of a row, and where the block of rows starts
+    int row_max = page.cross ? PAD_H : columns ? TALL_H : ROW_H;
+    int h = rows ? least((HEIGHT - (rows - 1) * GAP) / rows, row_max) : 0;
+    int block = rows * h + (rows - 1) * GAP;
+    if (rows && HEIGHT - block < rows) block = HEIGHT;   // rounding must not leave the last row short
+    int height = columns ? HEIGHT : block;
+    int y = TOP + (HEIGHT - block) / 2, edge = TOP + (HEIGHT - height) / 2;
+
+    int inset = most(SIDE, most(glass_inset(edge), glass_inset(edge + height)));
+    int max_w = page.cross ? PAD_W : total_columns == 1 ? LONE_W : MAX_W;
+    int w = least((SCREEN_W - 2 * inset - (total_columns - 1) * GAP) / total_columns, max_w);
+    int x = (SCREEN_W - total_columns * w - (total_columns - 1) * GAP) / 2;
+
+    Output o = {out, 0};
+    if (page.rockers[0]) {
+        put_rocker(&o, page.rocker[0], page.rockers[0], x, w);
+        x += w + GAP;
+    }
+    if (page.others) {
+        for (int i = 0; i < page.others; i++)
+            put_button(&o, page.other[i], x, y + i * (h + GAP), w, h);
+        x += w + GAP;
+    }
+    if (page.cross) {
+        // the cross closes up rows that hold nothing, and keeps More at the bottom
+        int top = y + (rows - used) * (h + GAP) / (page.pad[2][2] == &MORE ? 1 : 2);
+        for (int row = 0, shown = 0; row < 3; row++) {
+            bool any = false;
+            for (int col = 0; col < 3; col++) {
+                if (!page.pad[row][col]) continue;
+                put_button(&o, page.pad[row][col], x + (center == 3 ? col * (w + GAP) : 0),
+                           top + shown * (h + GAP), w, h);
+                any = true;
+            }
+            shown += any;
+        }
+    }
+    int width = center * w + (center - 1) * GAP;
+    for (int row = 0; row < page.rows && !page.cross; row++) {
+        int n = page.len[row];
+        int top = y + row * (block + GAP) / rows, tall = y + (row + 1) * (block + GAP) / rows - GAP - top;
+        int each = (width - (n - 1) * GAP) / n;
+        int left = x;
+        if (n == 1) {
+            each = least(width, WIDE_W);
+            left = x + (width - each) / 2;
+            if (page.cell[row][0] == &MORE) {   // More keeps its place when it has no row to join
+                top = BOTTOM - tall;
+                if (width >= 2 * 88 + GAP) each = least((width - GAP) / 2, MAX_W);
+                left = least(x + width, SCREEN_W - glass_inset(BOTTOM)) - each;
+            }
+        }
+        for (int i = 0; i < n; i++) put_button(&o, page.cell[row][i], left + i * (each + GAP), top, each, tall);
+    }
+    if (center) x += width + GAP;
+    if (page.rockers[1]) put_rocker(&o, page.rocker[1], page.rockers[1], x, w);
 
     // More is always the last one
-    for (int i = 0; i < n - 1; i++)
+    for (int i = 0; i < o.n - 1; i++)
         if (!out[i].slot) {
             Placed more = out[i];
-            memmove(&out[i], &out[i + 1], (size_t)(n - 1 - i) * sizeof *out);
-            out[n - 1] = more;
+            memmove(&out[i], &out[i + 1], (size_t)(o.n - 1 - i) * sizeof *out);
+            out[o.n - 1] = more;
             break;
         }
-    return n;
+    return o.n;
 }
 
 // What a physical key sends: first if learned; otherwise second, if none of the ids in unless is.
