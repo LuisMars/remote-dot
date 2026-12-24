@@ -13,9 +13,10 @@
 // The on-screen buttons that match the blue and red physical buttons.
 #define COLOR_BLUE 0x0272A1
 #define COLOR_RED  0xC9303D
-// The middle of the arrow that goes Home.
-#define ARROW_X 104
-#define ARROW_Y 44
+// The top bar, and the middle of the arrow in it that goes Home.
+#define BAR_H   60
+#define ARROW_X 112
+#define ARROW_Y (BAR_H / 2)
 
 typedef enum { JOB_LOAD, JOB_LISTEN, JOB_SEND, JOB_SAVE, JOB_SYNC, JOB_RESTORE, JOB_DELETE } JobKind;
 typedef struct { JobKind kind; Library *library; Remote *remote; const Signal *signal; int sends; } Job;

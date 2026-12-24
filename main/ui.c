@@ -14,8 +14,10 @@
 #define MESSAGE_MS  2500
 #define FLASH_MS    150
 #define TITLE_END   422  // the right end of a title with no legend beside it
-#define LEGEND_END  440
-#define LEGEND_GAP  14
+#define LEGEND_END  428
+#define LIST_Y      (BAR_H + 8)
+#define LIST_END    386  // where a list stops, so that its last row is clear of the curve
+#define LEGEND_GAP  12
 #define WAIT_MS     1000   // a press that waited longer for a sync is forgotten
 #define ITEMS       (BUTTONS_MAX + 4)
 
@@ -139,7 +141,7 @@ static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int
     lv_obj_set_size(o, w, h);
     lv_obj_set_scrollable(o, false);
     lv_obj_set_state_trickle(o, true);   // so that icons turn dark with their button
-    fill(o, LOOKS[look].bg, 28);
+    fill(o, LOOKS[look].bg, PLACED_RADIUS);
     if (look == LOOK_CLEAR) lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
     if (look == LOOK_KEY) {
         lv_obj_set_style_border_width(o, 2, 0);
@@ -223,9 +225,9 @@ static void learned_page(const Remote *r)
 // A TV taught nothing that goes on the screen.
 static void keys_only_page(const Remote *r)
 {
-    words("Use the D-pad", &kui_font_title, TEXT, SCREEN_W / 2, 200, 340);
+    words("Use the D-pad", &kui_font_title, TEXT, SCREEN_W / 2, 180, 340);
     if (page_count(r) > 1)
-        put_word(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 156, 284, 190, 100), "More", &kui_font_button);
+        put_word(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 156, 268, 190, 116), "More", &kui_font_button);
 }
 
 // What blue and red send that the page does not show, beside the real buttons: blue left of red.
@@ -266,15 +268,13 @@ static void title(const char *name, int right)
     lv_obj_set_pos(ui.title, centred ? middle - half : left, ARROW_Y - lv_font_get_line_height(&kui_font_name) / 2);
 }
 
-// A column that scrolls, for lists that outgrow the glass.
-static lv_obj_t *list(int y, int width)
+// A column that scrolls, for lists that outgrow the glass. The tiles scroll it; it takes no presses of its own.
+static lv_obj_t *list(int x, int width)
 {
-    lv_obj_t *o = box(lv_screen_active(), 28, y, width, 404 - y);
+    lv_obj_t *o = box(lv_screen_active(), x, LIST_Y, width, LIST_END - LIST_Y);
     lv_obj_set_scrollable(o, true);
     lv_obj_set_scroll_dir(o, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_style_pad_all(o, 8, 0);
-    lv_obj_set_style_pad_top(o, 96 - y, 0);   // the tiles scroll it; it takes no presses of its own
     return o;
 }
 
@@ -282,13 +282,13 @@ static lv_obj_t *list(int y, int width)
 static void grid_page(const Remote *r)
 {
     bool more = page_count(r) > 1;   // beside the grid, where Home has Add
-    int width = more ? 161 : 211;
-    lv_obj_t *column = list(96, 2 * width + 24);   // below the arrow, however far it scrolls
+    int width = more ? 155 : 205;
+    lv_obj_t *column = list(42, 2 * width + 8);
     int shown = 0;
     for (int i = 0; i < r->count; i++) {
         const char *id = r->buttons[i].id;
         if (strncmp(id, "x:", 2)) continue;
-        lv_obj_t *o = button(column, DO_SEND, i, LOOK_KEY, shown % 2 * (width + 8), shown / 2 * 100, width, 92);
+        lv_obj_t *o = button(column, DO_SEND, i, LOOK_KEY, shown % 2 * (width + 8), shown / 2 * 104, width, 96);
         lv_obj_set_style_bg_color(o, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
         lv_obj_set_style_border_color(o, lv_color_hex(TEXT), LV_STATE_CHECKED);
         lv_obj_t *label;
@@ -299,7 +299,7 @@ static void grid_page(const Remote *r)
     if (ui.cell >= shown) ui.cell = shown - 1;
     lv_obj_set_state(ui.items[ui.count - shown + ui.cell].obj, LV_STATE_CHECKED, true);
     if (!more) return;
-    lv_obj_t *next = button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 374, 96, 92, 300);
+    lv_obj_t *next = button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 368, LIST_Y, 92, LIST_END - LIST_Y);
     lv_obj_set_style_radius(next, 32, 0);
     put_word(next, "More", &kui_font_button);
 }
@@ -307,20 +307,21 @@ static void grid_page(const Remote *r)
 static void remote_screen(void)
 {
     const Remote *r = current();
-    lv_obj_t *back = button(lv_screen_active(), DO_HOME, 0, LOOK_CLEAR, ARROW_X - 44, ARROW_Y - 44, 88, 88);
-    lv_obj_set_style_radius(back, LV_RADIUS_CIRCLE, 0);
-    lv_obj_t *disc = box(back, 12, 12, 64, 64);
-    fill(disc, KEY, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_bg_opa(disc, LV_OPA_TRANSP, LV_STATE_PRESSED);
+    lv_obj_t *back = button(lv_screen_active(), DO_HOME, 0, LOOK_CLEAR, ARROW_X - 44, 0, 88, BAR_H);
+    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, LV_STATE_PRESSED);   // a fill to the edge would be cut off
+    lv_obj_t *glow = box(back, 20, 10, 48, 40);
+    fill(glow, TEXT, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_bg_opa(glow, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(glow, LV_OPA_COVER, LV_STATE_PRESSED);
     put_icon(back, &kui_glyph_chev_l_30, TEXT);
     int start = r->count && !is_grid() ? legend(r) : LEGEND_END + LEGEND_GAP;
-    title(r->name, start <= LEGEND_END ? start - 10 : TITLE_END);
+    title(r->name, start <= LEGEND_END ? start - 8 : TITLE_END);
 
     if (!r->count) {
-        words("No buttons yet", &kui_font_title, TEXT, 251, 128, 340);
-        put_word(button(lv_screen_active(), DO_LEARN, 0, LOOK_ACTION, 101, 168, 300, 112), "Learn buttons",
+        words("No buttons yet", &kui_font_title, TEXT, 251, 108, 340);
+        put_word(button(lv_screen_active(), DO_LEARN, 0, LOOK_ACTION, 101, 148, 300, 136), "Learn buttons",
                  &kui_font_name);
-        words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, MUTED, 251, 335, 380);
+        words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, MUTED, 251, 336, 380);
     } else if (is_grid()) grid_page(r);
     else if (!layout_pages(r)) keys_only_page(r);
     else learned_page(r);
@@ -341,14 +342,14 @@ static void tile(lv_obj_t *column, int i, int width, int height)
 // What went wrong with the storage, and what to do about it; NULL when nothing did.
 static const char *notice(char *out, size_t cap)
 {
-    if (ui.restore_failed) return "Could not restore\nCheck the SD card";
-    if (!ui.store.ok) return "Could not read your remotes\nRestart the app";
-    if (ui.store.damaged == 1) return "1 remote could not be read\nAdd it again";
+    if (ui.restore_failed) return "Restore failed. Check SD card";
+    if (!ui.store.ok) return "Read failed. Restart the app";
+    if (ui.store.damaged == 1) return "1 unreadable. Add it again";
     if (ui.store.damaged > 1) {
-        snprintf(out, cap, "%d remotes could not be read\nAdd them again", ui.store.damaged);
+        snprintf(out, cap, "%d unreadable. Add again", ui.store.damaged);
         return out;
     }
-    return ui.store.backup_failed ? "SD backup failed\nCheck the card" : NULL;
+    return ui.store.backup_failed ? "Backup failed. Check SD card" : NULL;
 }
 
 static void home_screen(void)
@@ -356,29 +357,30 @@ static void home_screen(void)
     int n = ui.library.count;
     char buffer[64];
     const char *wrong = notice(buffer, sizeof buffer);
-    if (wrong) words(wrong, &kui_font_button, YELLOW, 251, 46, 350);
-    else words(n ? "Remotes" : "No remotes yet", &kui_font_title, TEXT, 251, 46, 270);
+    if (wrong) words(wrong, &kui_font_button, YELLOW, 251, ARROW_Y, 360);
+    else words(n ? "Remotes" : "No remotes yet", &kui_font_name, TEXT, 251, ARROW_Y, 270);
 
     if (!n) {
         bool restore = ui.store.can_restore;
-        lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_ACTION, 101, restore ? 96 : 132, 300, restore ? 108 : 112);
+        lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_ACTION, 101, restore ? 88 : 100, 300, restore ? 124 : 140);
         put_word(add, LV_SYMBOL_PLUS, &lv_font_montserrat_32);
         lv_obj_align(lv_obj_get_child(add, 0), LV_ALIGN_LEFT_MID, 42, 0);
         lv_obj_align(text(add, "Add remote", &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 88, 0);
         if (restore)
-            put_word(button(lv_screen_active(), DO_RESTORE, 0, LOOK_KEY, 101, 214, 300, 92),
+            put_word(button(lv_screen_active(), DO_RESTORE, 0, LOOK_KEY, 101, 224, 300, 92),
                      "Restore from SD", &kui_font_button);
         words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, MUTED, 251,
-              restore ? 350 : 315, restore ? 360 : 380);
+              restore ? 350 : 312, restore ? 340 : 380);
         return;
     }
     bool room = n < REMOTES_MAX;   // for another remote, and so for Add
-    int across = room ? 322 : 430;
-    lv_obj_t *column = list(88, across + 16);
-    int height = n <= 2 ? 300 : 142, width = n == 1 ? across : (across - 8) / 2;
+    int across = room ? 314 : 422;
+    lv_obj_t *column = list(40, across);
+    // one row, two rows, or two and the top of a third to show that there is more
+    int height = n <= 2 ? LIST_END - LIST_Y : n <= 4 ? 155 : 146, width = n == 1 ? across : (across - 8) / 2;
     for (int i = 0; i < n; i++) tile(column, i, width, height);
     if (room) {
-        lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_KEY, 366, 96, 100, 300);
+        lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_KEY, 362, LIST_Y, 100, LIST_END - LIST_Y);
         focusable(add);
         lv_obj_align(text(add, LV_SYMBOL_PLUS, &lv_font_montserrat_48, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -40);
         lv_obj_align(text(add, "Add\nremote", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
@@ -394,9 +396,9 @@ static void home_screen(void)
 static void show_message(void)
 {
     if (ui.message || !ui.message_until || ui.home) return;
-    ui.message = box(lv_screen_active(), 160, 8, 236, 76);   // clear of the arrow
-    fill(ui.message, YELLOW, 30);
-    lv_obj_t *o = text(ui.message, "Could not send\nTry again", &kui_font_button, 228);
+    ui.message = box(lv_screen_active(), 164, 12, 260, 36);
+    fill(ui.message, YELLOW, LV_RADIUS_CIRCLE);
+    lv_obj_t *o = text(ui.message, "Not sent. Try again", &kui_font_button, 260);
     lv_obj_set_style_text_color(o, lv_color_hex(INK), 0);
     lv_obj_center(o);
     lv_obj_set_hidden(ui.title, true);

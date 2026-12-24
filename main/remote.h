@@ -24,6 +24,7 @@ typedef struct { const char *id, *name; const Slot *slots; int count; } Layout;
 extern const Layout LAYOUTS[KIND_COUNT];
 
 #define PLACED_MAX 16
+#define PLACED_RADIUS 28   // the buttons are drawn with corners at least this round
 typedef struct { const Slot *slot; int16_t x, y, w, h; } Placed;     // x, y: top left; slot NULL: the More button
 // More is on every page when there are two, and on the last when named buttons follow it.
 int layout_pages(const Remote *r);                                   // pages of standard slots: 0, 1 or 2

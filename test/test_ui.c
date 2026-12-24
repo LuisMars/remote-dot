@@ -146,11 +146,10 @@ static double contrast(lv_color_t a, lv_color_t b)
 
 static bool opaque(lv_obj_t *obj) { return lv_obj_get_style_bg_opa(obj, LV_PART_MAIN) >= LV_OPA_50; }
 
-// The colour under the middle of object i: the last opaque thing drawn before it there.
+// The colour under the middle of what shows of object i: the last opaque thing drawn before it there.
 static lv_color_t behind(int i)
 {
-    lv_area_t a;
-    lv_obj_get_coords(objects[i].obj, &a);
+    lv_area_t a = objects[i].seen;
     int x = (a.x1 + a.x2) / 2, y = (a.y1 + a.y2) / 2;
     for (int j = i - 1; j >= 0; j--) {
         const lv_area_t *s = &objects[j].seen;
@@ -160,11 +159,14 @@ static lv_color_t behind(int i)
     return lv_color_black();
 }
 
+#define MARGIN 10   // everything drawn stays this far inside the corner arcs
+
 static bool on_glass(int x, int y)
 {
     int dx = x < CORNER ? CORNER - x : x > SCREEN_W - CORNER ? x - (SCREEN_W - CORNER) : 0;
     int dy = y < CORNER ? CORNER - y : y > SCREEN_H - CORNER ? y - (SCREEN_H - CORNER) : 0;
-    return x >= 0 && y >= 0 && x <= SCREEN_W && y <= SCREEN_H && dx * dx + dy * dy <= (CORNER + 1) * (CORNER + 1);
+    double reach = CORNER - MARGIN + .5;
+    return x >= 0 && y >= 0 && x <= SCREEN_W && y <= SCREEN_H && (!dx || !dy || dx * dx + dy * dy <= reach * reach);
 }
 
 // Whether a box with corners of radius r lies on the glass.
@@ -177,7 +179,7 @@ static bool shape_on_glass(const lv_area_t *a, int r)
         // the point of this corner's arc that is furthest towards the glass's corner
         double gx = i & 1 ? SCREEN_W - CORNER : CORNER, gy = i & 2 ? SCREEN_H - CORNER : CORNER;
         bool outward = (i & 1 ? cx > gx : cx < gx) && (i & 2 ? cy > gy : cy < gy);
-        if (outward && hypot(cx - gx, cy - gy) + r > CORNER + 1) return false;
+        if (outward && hypot(cx - gx, cy - gy) + r > CORNER - MARGIN + .5) return false;
     }
     return a->x1 >= 0 && a->y1 >= 0 && a->x2 < SCREEN_W && a->y2 < SCREEN_H;
 }
@@ -227,7 +229,7 @@ static int check_label(const char *screen, int i)
     int x = (a.x1 + a.x2 + 1 - (size.x < width ? size.x : width)) / 2, right = x + (size.x < width ? size.x : width);
     int y2 = a.y1 + (size.y < height ? size.y : height);
     if (!objects[i].scrolls)
-        CHECK(on_glass(x, a.y1 + 4) && on_glass(right, a.y1 + 4) && on_glass(x, y2 - 4) && on_glass(right, y2 - 4),
+        CHECK(on_glass(x, a.y1 + 6) && on_glass(right, a.y1 + 6) && on_glass(x, y2 - 6) && on_glass(right, y2 - 6),
               "'%s' runs off the glass", text);
     double ratio = contrast(lv_obj_get_style_text_color(o, LV_PART_MAIN), behind(i));
     CHECK(ratio >= 4.5, "'%s' has contrast %.2f", text, ratio);
@@ -242,7 +244,7 @@ static bool in_button(lv_obj_t *o)
 }
 
 // Titles, notices and messages keep their distance from the buttons in the top bar.
-#define BAR_CHECK 88
+#define BAR_CHECK 60
 static bool intersect(lv_area_t *a, const lv_area_t *b);
 static int check_bar(const char *screen, int i)
 {
@@ -280,6 +282,12 @@ static void usable(const char *screen)
         lv_obj_get_coords(o, &a);
         if (lv_obj_check_type(o, &lv_label_class)) bad += check_label(screen, i);
         bad += check_bar(screen, i);
+        lv_area_t whole;
+        lv_obj_get_coords(o, &whole);
+        bool cut = objects[i].scrolls && lv_memcmp(&whole, &objects[i].seen, sizeof whole);   // by scrolling
+        if (!cut && (opaque(o) || lv_obj_get_style_border_width(o, LV_PART_MAIN) > 0))
+            CHECK(shape_on_glass(&whole, lv_obj_get_style_radius(o, LV_PART_MAIN)), "shape at %d,%d is near the curve",
+                  (int)whole.x1, (int)whole.y1);
         if (lv_obj_check_type(o, &lv_image_class)) {
             double ratio = contrast(lv_obj_get_style_image_recolor(o, LV_PART_MAIN), behind(i));
             CHECK(ratio >= 3, "an icon at %d,%d has contrast %.2f", (int)a.x1, (int)a.y1, ratio);
@@ -293,7 +301,7 @@ static void usable(const char *screen)
         }
         if (!lv_obj_is_clickable(o)) continue;
         int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
-        CHECK(w >= 88 && h >= 88, "target at %d,%d is %dx%d", (int)a.x1, (int)a.y1, w, h);
+        CHECK(w >= 88 && (h >= 88 || (a.y1 == 0 && h == 60)), "target at %d,%d is %dx%d", (int)a.x1, (int)a.y1, w, h);
         for (int j = i + 1; j < object_count; j++) {
             if (!lv_obj_is_clickable(objects[j].obj)) continue;
             const lv_area_t *p = &objects[i].seen, *q = &objects[j].seen;
@@ -304,9 +312,6 @@ static void usable(const char *screen)
         }
         bool border = lv_obj_get_style_border_width(o, LV_PART_MAIN) > 0;
         if (!opaque(o) && !border) continue;
-        if (!objects[i].scrolls)
-            CHECK(shape_on_glass(&a, lv_obj_get_style_radius(o, LV_PART_MAIN)), "button at %d,%d is cut by the glass",
-                  (int)a.x1, (int)a.y1);
         lv_color_t back = behind(i);
         double fill = opaque(o) ? contrast(lv_obj_get_style_bg_color(o, LV_PART_MAIN), back) : 1;
         double rim = border ? contrast(lv_obj_get_style_border_color(o, LV_PART_MAIN), back) : 1;
@@ -705,14 +710,14 @@ static void test_busy_and_failure(void)
     touch(s.x, s.y, true);
     run(200);
     answer(false);
-    assert(says("Could not send"));
+    assert(says("Not sent"));
     shot("failed");
     run(200);
     touch(s.x, s.y, false);
     assert(jobs == 1 && feels[FEEL_FAILED] == 1 && feels[FEEL_PRESS] == 1 && !feels[FEEL_SENT]);
     int idle = feels[FEEL_IDLE];
     run(3000);
-    assert(!says("Could not send") && feels[FEEL_IDLE] > idle && says("TV"));
+    assert(!says("Not sent") && feels[FEEL_IDLE] > idle && says("TV"));
 }
 
 static void test_pressed_look(void)
@@ -867,6 +872,8 @@ static void test_grid(void)
     assert(jobs == 2 && last.signal == &tv->buttons[3 + 7].signal[0]);   // the eighth: right, then three down
     answer(true);
     assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Guide")), COLOR_BLUE));
+    key(K_RIGHT);   // on to the last one, with the list at its end
+    shot("grid_end");
     // red goes back to the main page, More does too
     key(K_BACK);
     assert(jobs == 2 && !says("Netflix"));
@@ -917,11 +924,11 @@ static void test_home(void)
     tap_text("Restore from SD");
     assert(jobs == 1 && last.kind == JOB_RESTORE && last.library);
     answer(false);
-    assert(says("Could not restore"));
+    assert(says("Restore failed"));
     shot("home_restore_failed");
 
     boot((StoreResult){.ok = true, .damaged = 1}, 0, NULL);
-    assert(says("1 remote could not be read"));
+    assert(says("1 unreadable"));
     shot("home_damaged");
 
     Remote *four[] = {make(TV, "TV", NULL), make(SOUNDBAR, "Soundbar", NULL), make(FAN, "Fan", NULL),
@@ -940,15 +947,18 @@ static void test_home(void)
         full[i] = make((Kind)(i % KIND_COUNT), names[i % 5], NULL);
     }
     boot((StoreResult){.ok = true, .damaged = 2, .backup_failed = true}, REMOTES_MAX, full);
-    assert(says("2 remotes could not be read") && !says("Add\n"));
+    assert(says("2 unreadable") && !says("Add\n"));
     shot("home_full");
     key(K_DOWN);
     for (int i = 0; i < 6; i++) key(K_DOWN);
     shot("home_full_scrolled");
+    for (int i = 0; i < 10; i++) key(K_DOWN);
+    run(300);
+    shot("home_full_end");
 
     boot((StoreResult){.ok = true, .backup_failed = true}, 4, (Remote *[]){
         make(TV, "TV", NULL), make(SOUNDBAR, "Soundbar", NULL), make(FAN, "Fan", NULL), make(LIGHTS, "Lights", NULL)});
-    assert(says("backup"));
+    assert(says("Backup failed"));
     shot("home_backup");
 
     // the D-pad selects and blue opens; going back asks for a sync, once nothing else is pending
@@ -1131,7 +1141,7 @@ static void test_storage_notices(void)
     tap_text("TV");
     go_home();
     answer(true);   // a sync counts no damaged files
-    assert(says("could not be read"));
+    assert(says("unreadable"));
 
     boot((StoreResult){.ok = true, .can_restore = true}, 0, NULL);
     half_restored = make(TV, "Half", NULL);

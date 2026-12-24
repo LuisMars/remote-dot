@@ -41,16 +41,17 @@ const Layout LAYOUTS[KIND_COUNT] = {
     [OTHER]    = {"other",    "Other",    NULL, 0},
 };
 
-// The canvas is 502 x 410 with 114 px corners, the Dot held sideways. The arrow and title are above TOP
-// (8 px above, so that the arrow's target is clear of the buttons), and four columns of 88 px still fit
-// across the glass at BOTTOM.
+// The canvas is 502 x 410 with 114 px corners, the Dot held sideways. The 60 px bar is above TOP (8 px
+// above, clear of the arrow's target). Buttons stay EDGE inside the corner arcs, and four columns of
+// 88 px still fit across the glass at BOTTOM.
 #define SCREEN_W 502
 #define SCREEN_H 410
 #define CORNER   114
-#define TOP       96
+#define TOP       68
 #define BOTTOM   396
 #define HEIGHT   (BOTTOM - TOP)
 #define SIDE      10
+#define EDGE      10
 #define GAP        8
 #define MAX_W    170   // one column of several
 #define LONE_W   190   // the only column
@@ -59,7 +60,7 @@ const Layout LAYOUTS[KIND_COUNT] = {
 #define PAD_W    112
 #define PAD_H    112
 #define ROW_H    112   // a row with no rocker beside it
-#define TALL_H   148   // half a rocker
+#define TALL_H   160   // half a rocker
 #define GRID_COLS  4
 #define GRID_ROWS  3
 #define GROUP_MAX  6
@@ -324,13 +325,15 @@ static int pages_of(const Remote *r, bool all)
 int layout_pages(const Remote *r) { return pages_of(r, false); }
 int layout_pages_all(const Remote *r) { return pages_of(r, true); }
 
-// How far in from each side the glass starts at height y.
+// How far in from each side a button must start when it has a corner at height y.
 static int glass_inset(int y)
 {
-    int dy = y < CORNER ? CORNER - y : y > SCREEN_H - CORNER ? y - (SCREEN_H - CORNER) : 0;
-    int dx = 0;   // the furthest from the arc's centre that stays on it
-    while ((dx + 1) * (dx + 1) + dy * dy <= CORNER * CORNER) dx++;
-    return CORNER - dx;
+    int reach = CORNER - EDGE - PLACED_RADIUS;   // between the centres of the glass's arc and the button's
+    int dy = y < SCREEN_H / 2 ? CORNER - (y + PLACED_RADIUS) : y - PLACED_RADIUS - (SCREEN_H - CORNER);
+    if (dy < 0) dy = 0;
+    int dx = 0;
+    while ((dx + 1) * (dx + 1) + dy * dy <= reach * reach) dx++;
+    return CORNER - PLACED_RADIUS - dx;
 }
 
 typedef struct { Placed *out; int n; } Output;

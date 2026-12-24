@@ -473,24 +473,24 @@ static void test_buttons(void)
     assert(made.count == BUTTONS_MAX - 1);
 }
 
-// On the 502 x 410 canvas and inside the arcs of its 114 px corners.
 #define GRID_ROWS 3
 
-static bool in_glass(int x, int y)
-{
-    if (x < 0 || x > 502 || y < 0 || y > 410) return false;
-    int dx = x < 114 ? 114 - x : x > 388 ? x - 388 : 0;
-    int dy = y < 114 ? 114 - y : y > 296 ? y - 296 : 0;
-    return !dx || !dy || dx * dx + dy * dy <= 114 * 114;
-}
+// The back arrow's target, in the 60 px bar above the buttons. It draws nothing up to the edge.
+static const Placed ARROW = {NULL, 68, 0, 88, 60};
 
-// The back arrow's target, in the strip above the buttons.
-static const Placed ARROW = {NULL, 114, 0, 88, 88};
-
+// On the 502 x 410 canvas, and everywhere at least 10 px inside the arcs of its 114 px corners, with the
+// button's own rounded corners taken into account.
 static bool inside(const Placed *a)
 {
-    return in_glass(a->x, a->y) && in_glass(a->x + a->w, a->y) &&
-           in_glass(a->x, a->y + a->h) && in_glass(a->x + a->w, a->y + a->h);
+    if (a->x < 10 || a->y < 0 || a->x + a->w > 492 || a->y + a->h > 400) return false;
+    int reach = 114 - 10 - PLACED_RADIUS;
+    for (int i = 0; i < 4; i++) {
+        // how far the centre of this corner's arc is beyond the centre of the glass's
+        int dx = i & 1 ? a->x + a->w - PLACED_RADIUS - 388 : 114 - a->x - PLACED_RADIUS;
+        int dy = i & 2 ? a->y + a->h - PLACED_RADIUS - 296 : 114 - a->y - PLACED_RADIUS;
+        if (dx > 0 && dy > 0 && dx * dx + dy * dy > reach * reach) return false;
+    }
+    return true;
 }
 
 static bool spaced(const Placed *a, const Placed *b)
@@ -542,12 +542,11 @@ static void check_rockers(const Placed *p, int n)
 // Big enough to touch, below the title, on the glass and apart from the others and the arrow.
 static void check_page(const Placed *p, int n)
 {
-    assert(inside(&ARROW));
     for (int i = 0; i < n; i++) {
         const Placed *a = &p[i];
-        // up to 148 high, not the 140 of portrait: half a rocker fills half the height of the content
-        assert(a->w >= 88 && a->h >= 88 && a->w <= 304 && a->h <= 148);
-        assert(a->y >= 96 && a->y + a->h <= 396);
+        // half a rocker fills half the height of the content
+        assert(a->w >= 88 && a->h >= 88 && a->w <= 304 && a->h <= 160);
+        assert(a->y >= 68 && a->y + a->h <= 396);
         assert(inside(a) && spaced(a, &ARROW));
         for (int j = 0; j < i; j++) assert(spaced(a, &p[j]));
         // only a button with no other in its row is wider than 190; the rockers are columns, not rows
@@ -728,7 +727,7 @@ static const Placed *more_of(const Placed *p, int n) { assert(!p[n - 1].slot); r
 #define SAME_Y(a, b) assert(AT(a)->y == AT(b)->y)
 // a column from the top of the content to its bottom
 #define TALL(up, down) do { SAME_X(up, down); ABOVE(up, down); \
-    assert(AT(up)->y == 96 && AT(down)->y + AT(down)->h == 396); } while (0)
+    assert(AT(up)->y == 68 && AT(down)->y + AT(down)->h == 396); } while (0)
 
 // A remote's own screen: a TV's navigation is left to the keys.
 static void test_tv_screen(void)
@@ -796,7 +795,7 @@ static void test_arrangement(void)
 
     // a single button sits in the middle
     n = page_of(TV, "power", 0, "power", p);
-    assert(abs(2 * p[0].x + p[0].w - 502) <= 1 && abs(2 * p[0].y + p[0].h - 492) <= 1);
+    assert(abs(2 * p[0].x + p[0].w - 502) <= 1 && abs(2 * p[0].y + p[0].h - 464) <= 1);
 
     n = page_of(SOUNDBAR, "power input mute vol_up vol_down bass_up bass_down play", 0,
                 "power input mute vol_up vol_down bass_up bass_down play", p);
