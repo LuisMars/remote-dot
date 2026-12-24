@@ -3188,6 +3188,18 @@ static void test_icons(void)
     }
 }
 
+// The named buttons with icons of their own, and the dot of a coloured key.
+static void test_icon_screens(void)
+{
+    Remote *r = make(OTHER, "Projector", "x:Red x:Green x:Yellow x:Blue x:HDMI_1 x:Netflix x:Sleep x:Picture "
+                                         "x:Subtitles x:Bluetooth x:Power x:Living_room_lamp");
+    boot(FINE, 1, &r);
+    tap_text("Projector");
+    shot("named_icons");
+    for (int i = 0; i < 4; i++) key(K_DOWN);
+    shot("named_icons_scrolled");
+}
+
 // ---- Skins ----
 
 static void test_skins(void)
@@ -3449,6 +3461,7 @@ int main(int argc, char **argv)
     lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
 
     test_icons();
+    test_icon_screens();
     test_skins();
     test_skin_page();
     test_skin_switching();

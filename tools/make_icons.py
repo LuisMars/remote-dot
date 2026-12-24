@@ -205,12 +205,14 @@ def more(p):
         p.disc(x, 24, 5)
 
 
-def swing(p):   # to and fro, about the pivot below
-    p.arc(24, 35, 20, 212, 328, w=1.15)
-    p.poly((2, 31), (3, 19), (13, 26), round_=.9)
-    p.poly((46, 31), (45, 19), (35, 26), round_=.9)
-    p.line((24, 26), (24, 38), w=1.15)
-    p.disc(24, 40, 5)
+def swing(p):   # a small fan, turning to and fro
+    p.arc(24, 30, 21, 222, 318, w=1.1)
+    p.line((6, 9), (8.4, 16), (15, 14))
+    p.line((42, 9), (39.6, 16), (33, 14))
+    for a in (-90, 30, 150):
+        t = math.radians(a)
+        p.line((24, 32), (24 + 9 * math.cos(t), 32 + 9 * math.sin(t)), w=2.0)
+    p.disc(24, 32, 2.2, ink=0)
 
 
 def timer(p):
@@ -257,17 +259,18 @@ def bulb(p):
     bulb_glass(p)
 
 
-def on(p):   # a lamp that shines
+def on(p):   # a lamp that shines: full, with rays
     bulb_glass(p, 1)
+    p.disc(24, 22, 11)
     for a in (180, 225, 270, 315, 360):
         c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
         p.line((24 + 16 * c, 22 + 16 * s), (24 + 20 * c, 22 + 20 * s))
 
 
-def off(p):   # struck out
+def off(p):   # and one that does not: empty, and struck out
     bulb_glass(p)
-    p.line((7, 7), (41, 41), w=2.4, ink=0)
-    p.line((7, 7), (41, 41), w=1.1)
+    p.line((7, 6), (41, 40), w=2.6, ink=0)
+    p.line((8, 7), (40, 39), w=1.15)
 
 
 def ok(p):
@@ -453,12 +456,11 @@ def tv(p):
     p.line((24, 34), (24, 42))
 
 
-def soundbar(p):   # the long low speaker, and its sound
-    p.box(3, 29, 45, 41, 5)
-    for x in (13, 24, 35):
-        p.disc(x, 35, 2.4)
-    p.arc(24, 27, 8, 230, 310)
-    p.arc(24, 27, 17, 232, 308)
+def soundbar(p):   # the long low speaker under a screen
+    p.box(11, 7, 37, 23, 3, w=.8)
+    p.box(3, 31, 45, 42, 5.5)
+    for x in (11, 19.7, 28.3, 37):
+        p.disc(x, 36.5, 2.2)
 
 
 def fan(p):   # three swept blades

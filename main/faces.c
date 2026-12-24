@@ -96,7 +96,7 @@ void named_face(lv_obj_t *o, const char *id, const char *name, int width)
     const uint32_t COLOURS[] = {[DOT_RED] = skin->red, [DOT_GREEN] = skin->green, [DOT_YELLOW] = skin->yellow,
                                 [DOT_BLUE] = skin->blue};
     Dot dot = icon_dot(name);
-    if (dot != DOT_NONE) fill(box(picture, 9, 9, 22, 22), COLOURS[dot], LV_RADIUS_CIRCLE);
+    if (dot != DOT_NONE) fill(box(picture, 11, 11, 18, 18), COLOURS[dot], LV_RADIUS_CIRCLE);
 }
 
 // ---- the faces of a remote's buttons ----
