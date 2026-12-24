@@ -752,7 +752,7 @@ static void draw_wave(lv_event_t *e)
     lv_obj_get_coords(o, &a);
     if (step == t.echo_step) {
         int h = (lv_area_get_height(&a) - 6) / 2;
-        lv_color_t colour = lv_color_hex(step == t.lit ? skin->action_text : skin->solid_text);
+        lv_color_t colour = lv_color_hex(step == t.lit ? skin->bg : skin->tint_text);
         uint32_t scale = wave_length(&t.echo[0], NULL);
         for (int i = 0; i < 2; i++) row(layer, &t.echo[i], scale, colour, &a, a.y1 + i * (h + 6), h);
         return;
@@ -760,11 +760,11 @@ static void draw_wave(lv_event_t *e)
     if (step != t.lit) {
         if (!taught(step)) return;   // the light moved and the screen has not been drawn again yet
         const Signal *s = &taught(step)->signal[0];
-        row(layer, s, wave_length(s, NULL), lv_color_hex(skin->solid_muted), &a, a.y1, lv_area_get_height(&a));
+        row(layer, s, wave_length(s, NULL), lv_color_hex(skin->muted), &a, a.y1, lv_area_get_height(&a));
         return;
     }
     int h = (lv_area_get_height(&a) - 6) / 2, shown = t.learner.count;
-    lv_color_t ink = lv_color_hex(skin->action_text);
+    lv_color_t ink = lv_color_hex(skin->bg);
     uint32_t scale = shown ? wave_length(&t.learner.heard[0], NULL) : 0;
     for (int i = 0; i < shown; i++) row(layer, &t.learner.heard[i], scale, ink, &a, a.y1 + i * (h + 6), h);
     if (shown < 2 && listening()) row(layer, NULL, 0, ink, &a, a.y1 + shown * (h + 6), h);
@@ -774,8 +774,7 @@ static void draw_wave(lv_event_t *e)
 static void place_wave(lv_obj_t *wave, const Placed *p, bool big)
 {
     bool tall = p->h > 120;
-    int rim = lv_obj_get_style_border_width(lv_obj_get_parent(wave), 0);
-    lv_obj_set_pos(wave, 12 - rim, p->h - (big ? tall ? 46 : 38 : 30) - rim);
+    lv_obj_set_pos(wave, 12, p->h - (big ? tall ? 46 : 38 : 30));
     lv_obj_set_size(wave, p->w - 24, big ? tall ? 34 : 28 : 12);
 }
 
@@ -783,18 +782,11 @@ static void slot_button(int step)
 {
     const Placed *p = &t.walk[step].at;
     bool is_lit = step == t.lit, known = taught(step) != NULL;
-    lv_obj_t *o = screen_button(step, is_lit ? LOOK_ACTION : known ? LOOK_SOLID : LOOK_CLEAR, p->x, p->y, p->w, p->h);
-    if (!is_lit && !known) {
-        lv_obj_set_style_border_width(o, 2, 0);
-        lv_obj_set_style_border_color(o, lv_color_hex(skin->rim), 0);
-        lv_obj_set_style_border_color(o, lv_color_hex(skin->text), LV_STATE_PRESSED);
-        lv_obj_set_style_text_color(o, lv_color_hex(skin->muted), 0);
-    }
+    lv_obj_t *o = screen_button(step, is_lit ? LOOK_ACTION : known ? LOOK_SOLID : LOOK_QUIET, p->x, p->y, p->w, p->h);
     // the face sits higher when there is a wave under it
-    int rim = lv_obj_get_style_border_width(o, 0);   // a border moves what is inside it
     // above the wave, which is taller when lit
     int under = is_lit || step == t.echo_step ? p->h > 120 ? 48 : 40 : 30;
-    lv_obj_t *front = box(o, -rim, -rim, p->w, is_lit || known ? p->h - under : p->h);   // no wave, no room for one
+    lv_obj_t *front = box(o, 0, 0, p->w, is_lit || known ? p->h - under : p->h);   // no wave, no room for one
     lv_obj_set_state_trickle(front, true);   // so that icons turn dark with their button
     face(front, t.walk[step].slot);
     if (!is_lit && !known) return;
@@ -839,7 +831,7 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
         return ir_ready() ? "One moment..." : "Getting ready...";
     }
     if (t.same) {
-        *colour = skin->notice;
+        *colour = skin->accent;
         if (same_is_long()) return t.single ? "Same as another" : "Same as a named one";
         snprintf(out, cap, "Same as %s", t.same);
         return out;
@@ -847,8 +839,8 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
     switch (t.learner.state) {
     case LEARN_AGAIN: return "Press it again";
     case LEARN_THIRD: return "Press it once more";
-    case LEARN_UNCLEAR: *colour = skin->notice; return "Unclear. Try again";
-    case LEARN_TOO_LONG: *colour = skin->notice; return "Too long to copy";
+    case LEARN_UNCLEAR: *colour = skin->accent; return "Unclear. Try again";
+    case LEARN_TOO_LONG: *colour = skin->accent; return "Too long to copy";
     default: return about(out, cap, "Press", "Press the button");
     }
 }
@@ -916,8 +908,7 @@ static void named_button(void)
 {
     const Placed *p = &t.walk[0].at;
     lv_obj_t *o = screen_button(0, LOOK_ACTION, p->x, p->y, p->w, p->h);
-    int rim = lv_obj_get_style_border_width(o, 0);
-    lv_obj_t *front = box(o, -rim, -rim, p->w, p->h - 46);
+    lv_obj_t *front = box(o, 0, 0, p->w, p->h - 46);
     lv_obj_set_state_trickle(front, true);   // so that the icon turns with its button
     bool alone;
     const lv_image_dsc_t *source = icon_for(t.id, t.named.label, &alone);
@@ -1020,7 +1011,7 @@ void teach_build(void)
         screen_arrow(W_DONE);
         line(screen_busy() == JOB_SEND ? "Sending..." : test, skin->text);
         headline("Aim the top edge\nat the device");
-        if (t.failed) words("Not sent. Try again", &kui_font_button, skin->notice, 251, 184, 360);
+        if (t.failed) words("Not sent. Try again", &kui_font_button, skin->accent, 251, 184, 360);
         word_button(W_SEND, LOOK_BLUE, "Send test", 101, 200, 300, 92);
         word_button(W_LATER, LOOK_SECOND, "Not now", 101, 300, 300, 88);
         break;
@@ -1028,7 +1019,7 @@ void teach_build(void)
         screen_arrow(W_DONE);
         line(screen_busy() == JOB_SEND ? "Sending..." : test, skin->text);
         headline("Did it react?");
-        if (t.failed) words("Not sent. Try again", &kui_font_button, skin->notice, 251, 146, 360);
+        if (t.failed) words("Not sent. Try again", &kui_font_button, skin->accent, 251, 146, 360);
         else if (t.remote->sends > 1) words("Sent 3 times now", &kui_font_button, skin->muted, 251, 146, 360);
         word_button(W_YES, LOOK_BLUE, "Yes", 63, 164, 184, 120);
         word_button(W_NO, LOOK_SECOND, "No", 255, 164, 184, 120);

@@ -62,7 +62,6 @@ void choosable(lv_obj_t *o)
 {
     lv_obj_set_style_bg_color(o, lv_color_hex(skin->blue), LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_CHECKED);
-    lv_obj_set_style_border_color(o, lv_color_hex(skin->text), LV_STATE_CHECKED);
     lv_obj_set_style_text_color(o, lv_color_hex(skin->mark_text), LV_STATE_CHECKED);
 }
 
@@ -138,8 +137,6 @@ void square_end(lv_event_t *e)
     lv_draw_rect_dsc_init(&rect);
     rect.bg_color = lv_obj_get_style_bg_color(o, LV_PART_MAIN);
     rect.radius = 12;
-    rect.border_color = lv_obj_get_style_border_color(o, LV_PART_MAIN);
-    rect.border_width = lv_obj_get_style_border_width(o, LV_PART_MAIN);
     // the whole button with small corners, seen only where the halves meet
     lv_layer_t *layer = lv_event_get_layer(e);
     lv_area_t clip = layer->_clip_area;
@@ -210,12 +207,12 @@ bool pad(const Placed *p, int n)
             if (at[i] && at[i]->y + at[i]->h > bottom) bottom = at[i]->y + at[i]->h;
         if (row && row->y < top) top = row->y;
         if (row && row->y + row->h > bottom) bottom = row->y + row->h;
-        fill(box(screen, column->x, top, column->w, bottom - top), skin->solid, 30);
+        fill(box(screen, column->x, top, column->w, bottom - top), skin->tint, 30);
     }
     if (row && (at[3] || at[4])) {
         int left = at[3] ? at[3]->x : column ? column->x : row->x;
         int right = at[4] ? at[4]->x + at[4]->w : column ? column->x + column->w : row->x + row->w;
-        fill(box(screen, left, row->y, right - left, row->h), skin->solid, 30);
+        fill(box(screen, left, row->y, right - left, row->h), skin->tint, 30);
     }
     return true;
 }
@@ -223,9 +220,9 @@ bool pad(const Placed *p, int n)
 void focusable(lv_obj_t *o)
 {
     lv_obj_set_style_radius(o, 32, 0);
-    lv_obj_set_style_border_color(o, lv_color_hex(skin->notice), LV_STATE_CHECKED);
+    lv_obj_set_style_border_color(o, lv_color_hex(skin->accent), LV_STATE_CHECKED);
     lv_obj_set_style_border_width(o, 5, LV_STATE_CHECKED);
-    lv_obj_set_style_pad_all(o, 3, 0);   // gives way to the border, so nothing inside moves
+    lv_obj_set_style_pad_all(o, 5, 0);   // gives way to the ring, so nothing inside moves
     lv_obj_set_style_pad_all(o, 0, LV_STATE_CHECKED);
 }
 

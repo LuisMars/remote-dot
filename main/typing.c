@@ -105,16 +105,13 @@ static void show_field(bool pending)
 {
     lv_obj_clean(k.field);
     int height = lv_font_get_line_height(&kui_font_button), top = (36 - height) / 2;
-    fill(k.field, k.error ? skin->action : skin->key, 18);
-    lv_obj_set_style_border_width(k.field, k.error ? 0 : 2, 0);
-    lv_obj_set_style_border_color(k.field, lv_color_hex(skin->rim), 0);
-    int rim = k.error ? 0 : 2;   // a border moves what is inside it
+    fill(k.field, k.error ? skin->accent : skin->key, 18);
     char shown[LABEL_MAX + 2];
     const char *s = k.error ? k.error : *k.value ? k.value : k.hint;
     // the end of a long name is what is being typed
     snprintf(shown, sizeof shown, "%s", s);
     for (int cut = 1; width_of(shown) > ROOM && s[cut]; cut++) snprintf(shown, sizeof shown, "..%s", s + cut);
-    uint32_t colour = k.error ? skin->action_text : *k.value ? skin->key_text : skin->key_muted;
+    uint32_t colour = k.error ? skin->bg : *k.value ? skin->text : skin->muted;
     // a letter that is still cycling is underlined, in the colour of the cursor it stands for
     char last[2] = {0};
     if (pending && !k.error && *k.value) {
@@ -126,15 +123,15 @@ static void show_field(bool pending)
     if (head) {
         lv_obj_t *label = text(k.field, shown, &kui_font_button, head);
         lv_obj_set_style_text_color(label, lv_color_hex(colour), 0);
-        lv_obj_set_pos(label, x - rim, top - rim);
+        lv_obj_set_pos(label, x, top);
     }
     if (tail) {
         lv_obj_t *letter = text(k.field, last, &kui_font_button, tail);
-        lv_obj_set_style_text_color(letter, lv_color_hex(skin->key_notice), 0);
+        lv_obj_set_style_text_color(letter, lv_color_hex(skin->accent), 0);
         lv_obj_set_style_text_decor(letter, LV_TEXT_DECOR_UNDERLINE, 0);
-        lv_obj_set_pos(letter, x + head - rim, top - rim);
+        lv_obj_set_pos(letter, x + head, top);
     } else if (!k.error && *k.value) {
-        bar(k.field, skin->key_notice, x + head + 3 - rim, 7 - rim, 2, 22);
+        bar(k.field, skin->accent, x + head + 3, 7, 2, 22);
     }
 }
 
@@ -176,7 +173,7 @@ static Look look_of(const char *label)
     if (is(label, "Done")) return LOOK_ACTION;
     if (is(label, "Del")) return LOOK_RED;
     for (size_t i = 0; i < sizeof tools / sizeof tools[0]; i++)
-        if (is(label, tools[i])) return LOOK_SOLID;
+        if (is(label, tools[i])) return LOOK_QUIET;
     return LOOK_KEY;
 }
 
@@ -184,7 +181,7 @@ void typing_build(void)
 {
     screen_arrow(TYPING_BACK);
     k.field = box(lv_screen_active(), FIELD_X, 12, FIELD_W, 36);
-    timer_bar = bar(lv_screen_active(), skin->notice, FIELD_X, 52, 0, 3);
+    timer_bar = bar(lv_screen_active(), skin->accent, FIELD_X, 52, 0, 3);
     read_keys();
     k.revision = dk_layout_revision(&k.kb);
     k.up = true;
@@ -212,8 +209,7 @@ void typing_build(void)
         lv_obj_set_style_radius(o, 14, 0);
         // what the D-pad is on: blue, the colour of the button that types it
         choosable(o);
-        lv_obj_set_style_border_width(o, 3, LV_STATE_CHECKED);
-        lv_obj_set_style_border_color(o, lv_color_hex(skin->notice), LV_STATE_USER_2);
+        lv_obj_set_style_border_color(o, lv_color_hex(skin->accent), LV_STATE_USER_2);
         lv_obj_set_style_border_width(o, 3, LV_STATE_USER_2);
         key_face(o, c->label);
         k.keys[i] = o;

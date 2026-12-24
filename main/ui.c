@@ -173,28 +173,37 @@ static void listen_to(lv_obj_t *o, int item)
 // It draws in at once under the finger, and eases back.
 static void give(lv_obj_t *o)
 {
-    static const lv_style_prop_t size[] = {LV_STYLE_TRANSFORM_WIDTH, LV_STYLE_TRANSFORM_HEIGHT, 0}, none[] = {0};
+    static const lv_style_prop_t size[] = {LV_STYLE_TRANSFORM_WIDTH, LV_STYLE_TRANSFORM_HEIGHT, 0};
     static lv_style_transition_dsc_t back, at_once;
-    lv_style_transition_dsc_init(&back, size, lv_anim_path_ease_out, EASE_MS, 0, NULL);
-    lv_style_transition_dsc_init(&at_once, none, lv_anim_path_linear, 0, 0, NULL);
+    static lv_style_t eases;
+    static bool made;
+    if (!made) {
+        lv_style_transition_dsc_init(&back, size, lv_anim_path_ease_out, EASE_MS, 0, NULL);
+        lv_style_transition_dsc_init(&at_once, size, lv_anim_path_linear, 0, 0, NULL);
+        lv_style_init(&eases);
+        lv_style_set_transition(&eases, &back);
+        made = true;
+    }
     lv_obj_set_style_transform_width(o, -SHRINK, LV_STATE_PRESSED);
     lv_obj_set_style_transform_height(o, -SHRINK, LV_STATE_PRESSED);
-    lv_obj_set_style_transition(o, &back, 0);
     lv_obj_set_style_transition(o, &at_once, LV_STATE_PRESSED);
+    // added, not local: LVGL takes a property's time from the first style that names it, and local ones come first
+    lv_obj_add_style(o, &eases, 0);
 }
 
 static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int x, int y, int w, int h)
 {
+    // Solid buttons: the tone says how much a key is used. Pressed, it takes the text's colour.
     const struct { uint32_t bg, fg, pressed, pressed_fg; } LOOKS[] = {
-        [LOOK_KEY] = {skin->key, skin->key_text, skin->pushed, skin->pushed_text},
-        [LOOK_SOLID] = {skin->solid, skin->solid_text, skin->pushed, skin->pushed_text},
-        [LOOK_CLEAR] = {skin->bg, skin->text, skin->pushed, skin->pushed_text},
-        [LOOK_PLATE] = {skin->solid, skin->solid_text, skin->pushed, skin->pushed_text},
+        [LOOK_KEY] = {skin->key, skin->text, skin->text, skin->bg},
+        [LOOK_SOLID] = {skin->tint, skin->tint_text, skin->text, skin->bg},
+        [LOOK_QUIET] = {skin->quiet, skin->muted, skin->text, skin->bg},
+        [LOOK_CLEAR] = {skin->bg, skin->text, skin->text, skin->bg},
+        [LOOK_PLATE] = {skin->tint, skin->tint_text, skin->text, skin->bg},
         [LOOK_BLUE] = {skin->blue, skin->mark_text, skin->blue_pushed, skin->mark_pushed_text},
         [LOOK_RED] = {skin->red, skin->mark_text, skin->red_pushed, skin->mark_pushed_text},
-        [LOOK_ACTION] = {skin->action, skin->action_text, skin->pushed, skin->pushed_text},
-        [LOOK_QUIET] = {skin->bg, skin->muted, skin->pushed, skin->pushed_text},
-        [LOOK_SECOND] = {skin->bg, skin->text, skin->red_pushed, skin->mark_pushed_text},
+        [LOOK_ACTION] = {skin->accent, skin->bg, skin->text, skin->bg},
+        [LOOK_SECOND] = {skin->second, skin->text, skin->red_pushed, skin->mark_pushed_text},
     };
     assert(ui.count < ITEMS);
     lv_obj_t *o = lv_button_create(parent);
@@ -205,15 +214,6 @@ static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int
     lv_obj_set_state_trickle(o, true);   // so that icons turn dark with their button
     fill(o, LOOKS[look].bg, PLACED_RADIUS);
     if (look == LOOK_CLEAR || look == LOOK_PLATE) lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
-    // Filled keys have their rim in every skin, in their own colour where none is wanted: the same layout in all.
-    bool filled = look == LOOK_SOLID || look == LOOK_ACTION;
-    if (look == LOOK_KEY || look == LOOK_QUIET || look == LOOK_SECOND || filled) {
-        bool bare = filled && !skin->outlined;
-        lv_obj_set_style_border_width(o, look == LOOK_SECOND ? 3 : 2, 0);
-        lv_obj_set_style_border_color(o, lv_color_hex(look == LOOK_SECOND ? skin->red
-                                                      : bare ? LOOKS[look].bg : skin->rim), 0);
-        lv_obj_set_style_border_color(o, lv_color_hex(bare ? LOOKS[look].pressed : skin->text), LV_STATE_PRESSED);
-    }
     lv_obj_set_style_bg_color(o, lv_color_hex(LOOKS[look].pressed), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_text_color(o, lv_color_hex(LOOKS[look].fg), 0);
@@ -278,10 +278,6 @@ static void learned_page(const Remote *r)
         lv_obj_t *o = button(lv_screen_active(), DO_SEND, b, look, p[i].x, p[i].y, p[i].w, p[i].h);
         ui.items[ui.count - 1].repeats = slot->repeats;
         ui.items[ui.count - 1].id = slot->id;
-        if (on_pad && look != LOOK_PLATE) {   // set into the plate with a ring of the glass
-            lv_obj_set_style_border_width(o, 4, 0);
-            lv_obj_set_style_border_color(o, lv_color_hex(skin->bg), 0);
-        }
         if (half) {
             lv_obj_set_style_radius(o, 44, 0);
             bool paired = false;   // with its other half on the page
@@ -345,7 +341,7 @@ static lv_obj_t *bar_button(Action action, int x, int w, int glow_x, int glow_y,
     lv_obj_t *o = button(lv_screen_active(), action, 0, LOOK_CLEAR, x, 0, w, BAR_H);
     lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_PRESSED);
     lv_obj_t *glow = box(o, glow_x, glow_y, glow_w, BAR_H - 2 * glow_y);
-    fill(glow, skin->pushed, LV_RADIUS_CIRCLE);
+    fill(glow, skin->text, LV_RADIUS_CIRCLE);
     lv_obj_set_style_bg_opa(glow, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(glow, LV_OPA_COVER, LV_STATE_PRESSED);
     return o;
@@ -417,11 +413,8 @@ static void grid_page(const Remote *r)
         shown++;
     }
     // and the tile that adds one
-    lv_obj_t *add = button(column, DO_NEW_BUTTON, 0, LOOK_CLEAR, shown % 2 * (width + 8), top + shown / 2 * (high + 8),
+    lv_obj_t *add = button(column, DO_NEW_BUTTON, 0, LOOK_QUIET, shown % 2 * (width + 8), top + shown / 2 * (high + 8),
                            width, high);
-    lv_obj_set_style_border_width(add, 2, 0);
-    lv_obj_set_style_border_color(add, lv_color_hex(skin->rim), 0);
-    lv_obj_set_style_border_color(add, lv_color_hex(skin->text), LV_STATE_PRESSED);
     choosable(add);
     icon_word(add, icon(ICON_ADD), "Add button", &kui_font_button);
     shown++;
@@ -502,47 +495,46 @@ static void palette_button(void)
 {
     lv_obj_t *o = bar_button(DO_SKINS, PALETTE_X - 44, 88, 18, 12, 52);
     lv_obj_t *glow = lv_obj_get_child(o, 0);
-    lv_obj_set_style_border_color(glow, lv_color_hex(skin->notice), 0);
+    lv_obj_set_style_border_color(glow, lv_color_hex(skin->accent), 0);
     lv_obj_set_style_border_width(glow, 3, LV_STATE_CHECKED);
     put_icon(o, icon(ICON_PALETTE));
 }
 
-// A tile in the colours of its own skin; the one in use has the ring and a tick.
-static void skin_tile(int i, int x, int y)
+#define THEME_W 88
+#define THEME_H 120
+#define THEME_X 15     // five tiles and four gaps, in the middle
+#define THEME_Y 104    // and two rows, clear of the curve
+
+// A tile in the colours of its own theme: the glass, a key and the accent. The one in use has the ring and a tick.
+static void skin_tile(int i)
 {
     const Skin *s = &SKINS[i];
-    lv_obj_t *o = button(lv_screen_active(), DO_SKIN, i, LOOK_CLEAR, x, y, 130, 156);
+    lv_obj_t *o = button(lv_screen_active(), DO_SKIN, i, LOOK_CLEAR, THEME_X + i % 5 * (THEME_W + 8),
+                         THEME_Y + i / 5 * (THEME_H + 8), THEME_W, THEME_H);
     lv_obj_add_state(o, LV_STATE_USER_3);   // wears colours of its own
-    fill(o, s->bg, PLACED_RADIUS);
-    lv_obj_set_style_bg_color(o, lv_color_hex(s->pushed), LV_STATE_PRESSED);
-    lv_obj_set_style_text_color(o, lv_color_hex(s->text), 0);
-    lv_obj_set_style_text_color(o, lv_color_hex(s->pushed_text), LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(o, 2, 0);
-    lv_obj_set_style_border_color(o, lv_color_hex(skin->rim), 0);
-    lv_obj_set_style_border_color(o, lv_color_hex(skin->text), LV_STATE_PRESSED);
+    fill(o, s->tint, PLACED_RADIUS);
+    lv_obj_set_style_bg_color(o, lv_color_hex(s->text), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(o, lv_color_hex(s->tint_text), 0);
+    lv_obj_set_style_text_color(o, lv_color_hex(s->bg), LV_STATE_PRESSED);
     focusable(o);
-    lv_obj_align(text(o, s->name, &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -42);
-    const uint32_t swatch[] = {s->key, s->solid, s->blue, s->red};
-    for (int j = 0; j < 4; j++) {
-        lv_obj_t *key = box(o, 0, 0, 22, 46);
-        fill(key, swatch[j], 11);
-        if (j == 0 || (j == 1 && s->outlined)) {
-            lv_obj_set_style_border_width(key, 2, 0);
-            lv_obj_set_style_border_color(key, lv_color_hex(s->rim), 0);
-        }
-        lv_obj_align(key, LV_ALIGN_CENTER, j * 27 - 40, 8);
+    lv_obj_set_style_radius(o, PLACED_RADIUS, 0);
+    lv_obj_align(text(o, s->name, &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -32);
+    const uint32_t swatch[] = {s->bg, s->key, s->accent};
+    for (int j = 0; j < 3; j++) {
+        lv_obj_t *dot = box(o, 0, 0, 20, 20);
+        fill(dot, swatch[j], LV_RADIUS_CIRCLE);
+        lv_obj_align(dot, LV_ALIGN_CENTER, (j - 1) * 24, 4);
     }
     if (s != skin) return;
     lv_obj_set_state(o, LV_STATE_CHECKED, true);
-    lv_obj_align(icon_on(o, icon(ICON_CHECK)), LV_ALIGN_CENTER, 0, 54);
+    lv_obj_align(icon_on(o, icon(ICON_CHECK)), LV_ALIGN_CENTER, 0, 36);
 }
 
 static void skins_screen(void)
 {
     arrow(DO_HOME, 0);
-    words("Skins", &kui_font_name, skin->text, 251, ARROW_Y, 170);
-    for (int i = 0; i < SKIN_COUNT; i++)   // three, then two
-        skin_tile(i, i < 3 ? 48 + i * 138 : 117 + (i - 3) * 138, i < 3 ? 68 : 232);
+    words("Themes", &kui_font_name, skin->text, 251, ARROW_Y, 170);
+    for (int i = 0; i < SKIN_COUNT; i++) skin_tile(i);
 }
 
 static void home_screen(void)
@@ -551,7 +543,7 @@ static void home_screen(void)
     char buffer[64];
     const char *wrong = notice(buffer, sizeof buffer);
     // in two short lines, or a little to the left, to stay clear of the palette
-    if (wrong) words(wrong, &kui_font_button, skin->notice, 251, ARROW_Y, 180);
+    if (wrong) words(wrong, &kui_font_button, skin->accent, 251, ARROW_Y, 180);
     else words(n ? "Remotes" : "No remotes yet", &kui_font_name, skin->text, n ? 251 : 241, ARROW_Y, n ? 180 : 200);
 
     if (!n) {
@@ -573,7 +565,7 @@ static void home_screen(void)
     int height = n <= 2 ? LIST_END - LIST_Y : n <= 4 ? 155 : 146, width = n == 1 ? across : (across - 8) / 2;
     for (int i = 0; i < n; i++) tile(column, i, width, height);
     // there when the list is full too, to say so
-    lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_KEY, 362, LIST_Y, 100, LIST_END - LIST_Y);
+    lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_QUIET, 362, LIST_Y, 100, LIST_END - LIST_Y);
     focusable(add);
     lv_obj_align(icon_on(add, icon(ICON_PLUS)), LV_ALIGN_CENTER, 0, -40);
     lv_obj_align(text(add, "Add\nremote", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
@@ -590,9 +582,9 @@ static void show_message(void)
 {
     if (ui.message || !ui.message_until || !ui.title) return;
     ui.message = box(lv_screen_active(), 164, 12, 260, 36);
-    fill(ui.message, skin->action, LV_RADIUS_CIRCLE);
+    fill(ui.message, skin->accent, LV_RADIUS_CIRCLE);
     lv_obj_t *o = text(ui.message, "Not sent. Try again", &kui_font_button, 260);
-    lv_obj_set_style_text_color(o, lv_color_hex(skin->action_text), 0);
+    lv_obj_set_style_text_color(o, lv_color_hex(skin->bg), 0);
     lv_obj_center(o);
     lv_obj_set_hidden(ui.title, true);
     if (ui.legend) lv_obj_set_hidden(ui.legend, true);
@@ -878,10 +870,10 @@ static void skin_key(Key key)
         open_home();
         return;
     }
-    if (key == K_LEFT && i > 0) next = i - 1;
-    else if (key == K_RIGHT && i < SKIN_COUNT - 1) next = i + 1;
-    else if (key == K_UP && i >= 3) next = i - 3;
-    else if (key == K_DOWN && i < 3) next = i ? 4 : 3;
+    if (key == K_LEFT && i % 5 > 0) next = i - 1;
+    else if (key == K_RIGHT && i % 5 < 4) next = i + 1;
+    else if (key == K_UP && i >= 5) next = i - 5;
+    else if (key == K_DOWN && i < 5) next = i + 5;
     if (next == i) return;
     feel(FEEL_PRESS);
     ui_skin(next);

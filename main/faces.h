@@ -43,5 +43,5 @@ void face(lv_obj_t *o, const Slot *slot);
 int find(const Placed *p, int n, const char *id);
 // The arrows and OK sit on one cross-shaped plate.
 bool pad(const Placed *p, int n);
-// What the D-pad has selected on Home: a thick border, which the list and the glass cannot cut off.
+// What the D-pad has selected on Home: a thick ring, which the list and the glass cannot cut off.
 void focusable(lv_obj_t *o);

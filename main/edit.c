@@ -702,17 +702,12 @@ static void title(const char *s)
     lv_obj_set_pos(o, TITLE_X, ARROW_Y - height / 2);
 }
 
-static void red_rim(lv_obj_t *o)
-{
-    lv_obj_set_style_border_width(o, 3, 0);
-    lv_obj_set_style_border_color(o, lv_color_hex(skin->red), 0);
-}
-
 // A wide key with an icon and what it does, in Edit and on a button's screen.
 static lv_obj_t *row(lv_obj_t *column, int what, Icon which, const char *word, int y, int h, bool chosen)
 {
-    lv_obj_t *o = column ? screen_item(column, what, LOOK_KEY, 0, y, ROW_W, h)
-                         : screen_button(what, LOOK_KEY, ROW_X, y, ROW_W, h);
+    Look look = what == R_DELETE || what == E_REMOVE ? LOOK_SECOND : LOOK_KEY;
+    lv_obj_t *o = column ? screen_item(column, what, look, 0, y, ROW_W, h)
+                         : screen_button(what, look, ROW_X, y, ROW_W, h);
     focusable(o);
     lv_obj_set_state(o, LV_STATE_CHECKED, chosen);
     if (!word) return o;
@@ -726,8 +721,8 @@ static void setting(lv_obj_t *o, const char *says, const char *means)
 {
     lv_obj_align(text(o, says, &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -16);
     lv_obj_t *hint = text(o, means, &kui_font_button, LV_SIZE_CONTENT);
-    lv_obj_set_style_text_color(hint, lv_color_hex(skin->key_muted), 0);
-    lv_obj_set_style_text_color(hint, lv_color_hex(skin->pushed_text), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(hint, lv_color_hex(skin->muted), 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(skin->bg), LV_STATE_PRESSED);
     lv_obj_align(hint, LV_ALIGN_CENTER, 0, 18);
 }
 
@@ -761,7 +756,6 @@ static void menu_screen(void)
         lv_obj_t *o = row(e.column, i, WORDS[i].icon, WORDS[i].word, y, ROW_H, i == e.row);
         y += ROW_H + 8;
         if (i == e.row) chosen = o;
-        if (i == R_DELETE) red_rim(o);
         if (i == R_SENDS)
             setting(o, e.remote->sends > 1 ? "Send each press: 3 times" : "Send each press: once",
                     "3 times if presses are missed");
@@ -797,8 +791,7 @@ static void confirm_screen(void)
     static const struct { int what; const char *word; int x; } CHOICES[] = {{E_CANCEL, "Cancel", 63},
                                                                             {E_DELETE, "Delete", 255}};
     for (int i = 0; i < 2; i++) {
-        lv_obj_t *o = screen_button(CHOICES[i].what, LOOK_KEY, CHOICES[i].x, 236, 184, 120);
-        if (i) red_rim(o);
+        lv_obj_t *o = screen_button(CHOICES[i].what, i ? LOOK_SECOND : LOOK_KEY, CHOICES[i].x, 236, 184, 120);
         choosable(o);
         lv_obj_set_state(o, LV_STATE_CHECKED, i == e.choice);
         put_word(o, i && e.unlink ? "Unlink" : CHOICES[i].word, &kui_font_name);
@@ -846,7 +839,7 @@ static void offer_screen(void)
         lv_obj_set_state(o, LV_STATE_CHECKED, true);
         chosen = o;
     }
-    lv_obj_t *skip = screen_button(E_SKIP, LOOK_KEY, 126, SKIP_Y, 250, 92);
+    lv_obj_t *skip = screen_button(E_SKIP, LOOK_SECOND, 126, SKIP_Y, 250, 92);
     choosable(skip);
     lv_obj_set_state(skip, LV_STATE_CHECKED, e.ask_cell >= lib->count);
     put_word(skip, "Not now", &kui_font_name);
@@ -870,7 +863,7 @@ void edit_build(void)
         words(e.op == OP_DELETE ? "Delete remote" : e.op == OP_LINK ? "Link a tag" : "Restore from SD",
               &kui_font_name, skin->text, SCREEN_W / 2, ARROW_Y, 270);
         headline(e.result);
-        if (e.note) words(e.note, &kui_font_button, skin->notice, 251, 200, 320);
+        if (e.note) words(e.note, &kui_font_button, skin->accent, 251, 200, 320);
         put_word(screen_button(E_OK, LOOK_BLUE, 101, 246, 300, 110), "OK", &kui_font_name);
         return;
     }
@@ -885,7 +878,7 @@ void edit_build(void)
         title(label_of(e.remote, e.id));
         row(NULL, E_AGAIN, ICON_EDIT, "Teach again", 76, 96, e.row == 0);
         row(NULL, E_RENAME, ICON_RENAME, "Rename", 180, 96, e.row == 1);
-        red_rim(row(NULL, E_REMOVE, ICON_TRASH, "Delete", 284, 96, e.row == 2));
+        row(NULL, E_REMOVE, ICON_TRASH, "Delete", 284, 96, e.row == 2);
     } else if (e.state == CONFIRM) confirm_screen();
     else if (e.state == TAG_WAIT) waiting_screen();
     else if (e.state == FAILED) {
