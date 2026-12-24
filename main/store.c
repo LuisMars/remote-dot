@@ -18,7 +18,7 @@
 #define PATH_MAX_LEN 40   // "flash/remote_dot/xxxxxxxx.txt" and room to spare
 
 typedef enum { FOUND, ABSENT, BAD, FAILED } State;   // BAD: read, but not a remote
-typedef struct { char file[9]; bool txt, tmp; } Entry;
+typedef struct { char file[9]; bool txt, tmp, old; } Entry;
 
 static void path_of(char path[PATH_MAX_LEN], const char *dir, const char *file, const char *end)
 {
@@ -85,7 +85,8 @@ static bool put(const char *dir, const char *file, const void *data, uint32_t le
     if (old == FAILED) return false;
     // internal storage's own file, there and not to be had back: never destroyed outright
     bool own = !strcmp(dir, FLASH);
-    bool lost = own && old == FOUND && read_remote(dir, file, "txt", scratch) != FOUND;
+    State kept = own && old == FOUND ? read_remote(dir, file, "txt", scratch) : FOUND;
+    bool lost = kept != FOUND, unread = kept == FAILED;   // unread: nothing else is known to hold what it holds
     if (old == ABSENT || lost) {
         // a complete .tmp is then the only copy: put it in place before writing over that name
         State left = read_remote(dir, file, "tmp", scratch);
@@ -93,10 +94,11 @@ static bool put(const char *dir, const char *file, const void *data, uint32_t le
         // one that is all there is moves aside first: writing over it could leave neither
         if (left == FAILED && old == ABSENT && !put_aside(dir, file, tmp)) return false;
         if (left == FOUND) {
-            if (lost && !put_aside(dir, file, txt) && !kode_file_delete(txt)) return false;
+            // if it cannot be moved, a damaged one is deleted and an unread one stays, with the save not made
+            if (lost && !put_aside(dir, file, txt) && (unread || !kode_file_delete(txt))) return false;
             if (!kode_file_move(tmp, txt)) return false;
             old = FOUND;
-            lost = false;
+            lost = unread = false;
         }
     }
     // the old file goes only once the new one has been read back whole
@@ -104,7 +106,10 @@ static bool put(const char *dir, const char *file, const void *data, uint32_t le
         kode_file_delete(tmp);   // or it would be in the way at every start
         return false;
     }
-    if (old == FOUND && !(lost && put_aside(dir, file, txt)) && !kode_file_delete(txt)) return false;
+    if (old == FOUND && !(lost && put_aside(dir, file, txt)) && (unread || !kode_file_delete(txt))) {
+        kode_file_delete(tmp);   // a save that says it failed must not come back at the next start
+        return false;
+    }
     return kode_file_move(tmp, txt);
 }
 
@@ -139,8 +144,8 @@ static bool scan(const char *dir, Entry **out, int *count)
         for (uint32_t i = 0; i < list->count; i++) {
             const char *name = list->entries[i].name;
             if (list->entries[i].is_folder || strlen(name) != 12 || !is_name(name)) continue;
-            bool txt = !strcmp(name + 8, ".txt"), tmp = !strcmp(name + 8, ".tmp");
-            if (!txt && !tmp) continue;
+            bool txt = !strcmp(name + 8, ".txt"), tmp = !strcmp(name + 8, ".tmp"), old = !strcmp(name + 8, ".old");
+            if (!txt && !tmp && !old) continue;
             int at = 0;
             while (at < n && memcmp(entries[at].file, name, 8)) at++;
             if (at == n) {
@@ -155,6 +160,7 @@ static bool scan(const char *dir, Entry **out, int *count)
             }
             entries[at].txt |= txt;
             entries[at].tmp |= tmp;
+            entries[at].old |= old;
         }
         skip += list->count;
         if (!list->more || !list->count) break;
@@ -281,7 +287,9 @@ static bool restore_one(const Entry *e, Remote *scratch, bool *backup_failed)
     path_of(tmp, FLASH, e->file, "tmp");
     path_of(from, SD, e->file, e->txt ? "txt" : "tmp");
     if (read_remote(FLASH, e->file, "tmp", scratch) == FOUND) {
-        if (there(txt) == FOUND) put_aside(FLASH, e->file, txt);
+        State kept = read_remote(FLASH, e->file, "txt", scratch);
+        if (kept == FAILED && !put_aside(FLASH, e->file, txt)) return false;
+        if (kept == BAD) put_aside(FLASH, e->file, txt);
         return remove_file(txt) && kode_file_move(tmp, txt);
     }
     uint32_t len;
@@ -326,6 +334,14 @@ StoreResult store_load(Library *lib)
             result.ok = false;
             free(entries);
             return result;
+        }
+        // All that is left may be a file that was moved aside: the card's copy, if it has one, is loaded.
+        if (!entries[i].txt && !entries[i].tmp) {
+            if (card_copy(entries[i].file, spare)) {
+                result.from_card = true;
+                insert(lib, REMOTES_MAX, &spare);
+            }
+            continue;
         }
         bool sound = recover(FLASH, &entries[i], spare);
         State state = read_entry(FLASH, &entries[i], spare);

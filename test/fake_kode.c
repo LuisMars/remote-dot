@@ -21,6 +21,7 @@ static bool bad_table;   // internal files over 4 KB cannot be read
 static bool card_short;  // the card gives back half of what was last written
 static bool no_memory;
 static bool full;       // internal storage takes nothing more
+static bool stuck;      // and moves nothing
 
 static int remove_one(const char *path, const struct stat *st, int type, struct FTW *ftw)
 {
@@ -55,7 +56,7 @@ void fake_reset(void)
     calls = fail_at = 0;
     unreadable = NULL;
     bad_table = card_short = no_memory = false;
-    full = false;
+    full = stuck = false;
 }
 
 void fake_bad_table(bool on) { bad_table = on; }
@@ -66,6 +67,7 @@ void fake_oom(bool on) { no_memory = on; }
 void *__real_realloc(void *p, size_t size);
 void *__wrap_realloc(void *p, size_t size) { return no_memory ? NULL : __real_realloc(p, size); }
 void fake_full(bool on) { full = on; }
+void fake_no_move(bool on) { stuck = on; }
 
 void fake_card(bool in) { card = in; }
 
@@ -214,6 +216,7 @@ bool kode_file_move(const char *from, const char *to)
 {
     char a[256], b[256];
     if (!enter(from, a, sizeof a)) return false;
+    if (stuck && !strncmp(from, "flash", 5)) return fails("the move failed");
     fake_real(to, b, sizeof b);
     if (!access(b, F_OK)) return fails("already exists");
     return !rename(a, b) || fails("no such file");
