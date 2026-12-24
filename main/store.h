@@ -10,8 +10,9 @@ typedef struct { int count; Remote *items[REMOTES_MAX]; } Library;   // items fr
 // ok: the internal storage part worked. damaged: files store_load skipped and kept.
 // backup_failed: a card is in and a copy failed. can_restore: the card has a remote the library lacks.
 // backup_kept: a delete could not remove the card's copy, there being no card or a failure.
-// no_card: a restore found none to read from.
-typedef struct { bool ok; int damaged; bool backup_failed, can_restore, backup_kept, no_card; } StoreResult;
+// no_card: a restore found none to read from. from_card: store_load took one from the card's copy, the Dot's
+// own not being readable; it may be older.
+typedef struct { bool ok; int damaged; bool backup_failed, can_restore, backup_kept, no_card, from_card; } StoreResult;
 
 // 8 random lowercase hex digits, unused on flash and SD; false, and "", when no free name can be told.
 bool store_new_file(char file[9]);

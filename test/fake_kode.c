@@ -17,7 +17,9 @@ static char root[64], error[128];
 static bool card = true, power_cut;
 static int calls, fail_at;
 static const char *unreadable;
-static int bad_table;   // internal files over 4 KB: 1 read short, 2 cannot be read
+static bool bad_table;   // internal files over 4 KB cannot be read
+static bool card_short;  // the card gives back half of what was last written
+static bool no_memory;
 static bool full;       // internal storage takes nothing more
 
 static int remove_one(const char *path, const struct stat *st, int type, struct FTW *ftw)
@@ -52,11 +54,17 @@ void fake_reset(void)
     power_cut = false;
     calls = fail_at = 0;
     unreadable = NULL;
-    bad_table = 0;
+    bad_table = card_short = no_memory = false;
     full = false;
 }
 
-void fake_bad_table(int mode) { bad_table = mode; }
+void fake_bad_table(bool on) { bad_table = on; }
+void fake_card_short(bool on) { card_short = on; }
+void fake_oom(bool on) { no_memory = on; }
+
+// test.sh links with --wrap=realloc, which is what a scan grows its list with
+void *__real_realloc(void *p, size_t size);
+void *__wrap_realloc(void *p, size_t size) { return no_memory ? NULL : __real_realloc(p, size); }
 void fake_full(bool on) { full = on; }
 
 void fake_card(bool in) { card = in; }
@@ -127,13 +135,11 @@ const uint8_t *kode_file_read_bytes(const char *path, uint32_t *len)
     fclose(f);
     *len = (uint32_t)size;
     if (bad_table && size > 4096 && !strncmp(path, "flash", 5)) {
-        if (bad_table == 2) {
-            *len = 0;
-            fails("the volume is not there or the call failed");
-            return NULL;
-        }
-        *len = 4096;
+        *len = 0;
+        fails("the volume is not there or the call failed");
+        return NULL;
     }
+    if (card_short && !strncmp(path, "sd", 2) && strstr(path, ".tmp")) *len /= 2;
     return buffer;
 }
 

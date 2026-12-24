@@ -65,6 +65,16 @@ static bool reads_back(const char *path, const void *data, uint32_t len)
     return bytes && got == len && !memcmp(bytes, data, len);
 }
 
+// Out of the way but kept, under the one other name a remote has, which the scan passes by. It takes the
+// place of one put there before.
+static bool put_aside(const char *dir, const char *file, const char *path)
+{
+    char old[PATH_MAX_LEN];
+    path_of(old, dir, file, "old");
+    kode_file_delete(old);
+    return kode_file_move(path, old);
+}
+
 // Replaces <file>.txt in dir. scratch is overwritten.
 static bool put(const char *dir, const char *file, const void *data, uint32_t len, Remote *scratch)
 {
@@ -73,18 +83,28 @@ static bool put(const char *dir, const char *file, const void *data, uint32_t le
     path_of(tmp, dir, file, "tmp");
     State old = there(txt);
     if (old == FAILED) return false;
-    if (old == ABSENT) {
+    // internal storage's own file, there and not to be had back: never destroyed outright
+    bool own = !strcmp(dir, FLASH);
+    bool lost = own && old == FOUND && read_remote(dir, file, "txt", scratch) != FOUND;
+    if (old == ABSENT || lost) {
         // a complete .tmp is then the only copy: put it in place before writing over that name
         State left = read_remote(dir, file, "tmp", scratch);
-        if (left == FAILED) return false;
+        if (left == FAILED && !own) return false;
+        // one that is all there is moves aside first: writing over it could leave neither
+        if (left == FAILED && old == ABSENT && !put_aside(dir, file, tmp)) return false;
         if (left == FOUND) {
+            if (lost && !put_aside(dir, file, txt) && !kode_file_delete(txt)) return false;
             if (!kode_file_move(tmp, txt)) return false;
             old = FOUND;
+            lost = false;
         }
     }
     // the old file goes only once the new one has been read back whole
-    if (!kode_file_write_bytes(tmp, data, len) || !reads_back(tmp, data, len)) return false;
-    if (old == FOUND && !kode_file_delete(txt)) return false;
+    if (!kode_file_write_bytes(tmp, data, len) || !reads_back(tmp, data, len)) {
+        kode_file_delete(tmp);   // or it would be in the way at every start
+        return false;
+    }
+    if (old == FOUND && !(lost && put_aside(dir, file, txt)) && !kode_file_delete(txt)) return false;
     return kode_file_move(tmp, txt);
 }
 
@@ -96,10 +116,11 @@ static bool remove_file(const char *path)
 // The .tmp goes first: left behind alone, it would bring the remote back.
 static bool remove_remote(const char *dir, const char *file)
 {
-    char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
+    char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN], old[PATH_MAX_LEN];
     path_of(txt, dir, file, "txt");
     path_of(tmp, dir, file, "tmp");
-    return remove_file(tmp) && remove_file(txt);
+    path_of(old, dir, file, "old");
+    return remove_file(old) && remove_file(tmp) && remove_file(txt);
 }
 
 static bool is_name(const char *file)
@@ -156,7 +177,7 @@ static bool recover(const char *dir, Entry *e, Remote *scratch)
     path_of(txt, dir, e->file, "txt");
     path_of(tmp, dir, e->file, "tmp");
     State left = read_remote(dir, e->file, "tmp", scratch);
-    if (left == FAILED) return false;
+    if (left == FAILED) return e->txt;   // beside a .txt it is left alone, and nothing is wrong
     if (e->txt) {
         State kept = left == FOUND ? read_remote(dir, e->file, "txt", scratch) : FOUND;
         if (kept == FOUND) kode_file_delete(tmp);   // stale, or not a good copy itself
@@ -196,6 +217,12 @@ static void insert(Library *lib, int cap, Remote **spare)
     lib->count++;
 }
 
+// The card's copy of a remote, read into r.
+static bool card_copy(const char *file, Remote *r)
+{
+    return read_remote(SD, file, "txt", r) == FOUND || read_remote(SD, file, "tmp", r) == FOUND;
+}
+
 // false when there is no card. With a card that has no usable folder, *failed is set too.
 static bool card_ready(bool *failed)
 {
@@ -231,19 +258,19 @@ static bool in_library(const Library *lib, const char *file)
 }
 
 // What store_restore would put on flash for this entry, read into r: ABSENT when nothing should change.
-// A flash file that parses is left alone; a complete .tmp beside a damaged or missing .txt is finished instead
-// of the backup, being the newer of the two.
+// A flash file that parses is left alone; a complete .tmp beside a damaged, unreadable or missing .txt is
+// finished instead of the backup, being the newer of the two.
 static State restorable(const Entry *e, Remote *r, bool *backup_failed)
 {
     State txt = read_remote(FLASH, e->file, "txt", r);
     if (txt == FOUND) return ABSENT;
-    if (txt == FAILED) return FAILED;
     State tmp = read_remote(FLASH, e->file, "tmp", r);
-    if (tmp == FOUND || tmp == FAILED) return tmp;
+    if (tmp == FOUND) return tmp;
     State backup = read_entry(SD, e, r);
-    if (backup != FAILED) return backup;
-    *backup_failed = true;
-    return ABSENT;
+    if (backup == FOUND) return backup;
+    if (backup == FAILED) *backup_failed = true;
+    // what cannot be read here and the card cannot replace
+    return txt == FAILED || tmp == FAILED ? FAILED : ABSENT;
 }
 
 // Puts e's remote on flash, in the same order as a save. scratch is overwritten.
@@ -253,9 +280,10 @@ static bool restore_one(const Entry *e, Remote *scratch, bool *backup_failed)
     path_of(txt, FLASH, e->file, "txt");
     path_of(tmp, FLASH, e->file, "tmp");
     path_of(from, SD, e->file, e->txt ? "txt" : "tmp");
-    State left = read_remote(FLASH, e->file, "tmp", scratch);
-    if (left == FAILED) return false;
-    if (left == FOUND) return remove_file(txt) && kode_file_move(tmp, txt);
+    if (read_remote(FLASH, e->file, "tmp", scratch) == FOUND) {
+        if (there(txt) == FOUND) put_aside(FLASH, e->file, txt);
+        return remove_file(txt) && kode_file_move(tmp, txt);
+    }
     uint32_t len;
     State state;
     uint8_t *data = copy_file(from, &len, &state);
@@ -301,10 +329,18 @@ StoreResult store_load(Library *lib)
         }
         bool sound = recover(FLASH, &entries[i], spare);
         State state = read_entry(FLASH, &entries[i], spare);
-        // The card's copy stands in for a file the Dot cannot give back whole. That file stays as it is.
-        if ((state == BAD || state == FAILED) && read_remote(SD, entries[i].file, "txt", spare) == FOUND) {
-            state = FOUND;
-            sound = true;
+        if (state == BAD || state == FAILED) {
+            // A finished .tmp beside it, else the card's copy, stands in. The file itself stays as it is.
+            if (entries[i].txt && read_remote(FLASH, entries[i].file, "tmp", spare) == FOUND) {
+                state = FOUND;
+                sound = true;
+            } else if (card_copy(entries[i].file, spare)) {
+                state = FOUND;
+                sound = true;
+                result.from_card = true;
+            } else if (state == FAILED && !entries[i].txt) {
+                continue;   // a .tmp left alone that cannot be read: kept for when it can be
+            }
         }
         if (!sound) result.ok = false;
         if (state == FOUND) insert(lib, REMOTES_MAX, &spare);
@@ -357,7 +393,7 @@ StoreResult store_sync(const Library *lib)
         State state, old_state;
         uint8_t *data = copy_file(path, &len, &state);
         // one the card holds whole needs nothing from here
-        if (state == FAILED && read_remote(SD, file, "txt", scratch) != FOUND) {
+        if (state == FAILED && !card_copy(file, scratch)) {
             result.ok = false;
             result.backup_failed = true;
         }

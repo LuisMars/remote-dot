@@ -35,6 +35,12 @@ typedef struct {
 // true once it is ready. Asked for once, looked at every step_ms, given up after limit_ms.
 bool link_wait(const Link *link, uint32_t limit_ms, uint32_t step_ms);
 
+// The card is unmounted while the link starts. Zero to start.
+typedef struct { bool had; uint32_t since; } CardAway;
+void card_asked(CardAway *c, bool there, uint32_t now_ms);   // as the link is asked for
+// Whether a job that writes to the card is to wait: the one that was there is not back yet.
+bool card_to_wait(CardAway *c, bool there, uint32_t limit_ms, uint32_t now_ms);
+
 // One request at a time. Zero to start. gone: there is no such hardware.
 typedef struct { bool asked, gone; uint32_t at_ms; } Pace;
 

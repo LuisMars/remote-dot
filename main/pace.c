@@ -39,3 +39,14 @@ bool link_wait(const Link *link, uint32_t limit_ms, uint32_t step_ms)
         if (link->stop() || link->now() - start >= limit_ms) return false;
     return true;
 }
+
+void card_asked(CardAway *c, bool there, uint32_t now_ms)
+{
+    if (there) *c = (CardAway){.had = true, .since = now_ms};
+}
+
+bool card_to_wait(CardAway *c, bool there, uint32_t limit_ms, uint32_t now_ms)
+{
+    if (c->had && (there || now_ms - c->since >= limit_ms)) c->had = false;
+    return c->had;
+}
