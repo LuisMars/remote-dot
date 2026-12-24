@@ -24,7 +24,7 @@
 #define WAIT_MS     1000   // a press that waited longer for a sync is forgotten
 #define CANCEL_MS   1200   // or for a listen to stop, which takes up to a second
 #define UNMUTE_MS   3000   // turned back while a job runs, the second Mute waits no longer than this
-#define ITEMS       (BUTTONS_MAX + 8)
+#define ITEMS       (REMOTES_MAX * BUTTONS_MAX + 8)   // the list a mix is ticked in
 #define ASKED_MAX   32   // new tags remembered as asked about
 #define TAG_KEEP_MS 5000   // a tag that had to wait longer than this is forgotten
 #define TITLE_X     (ARROW_X + 52)   // right after the arrow's target
@@ -201,7 +201,6 @@ static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int
         [LOOK_SOLID] = {skin->tint, skin->tint_text, skin->text, skin->bg},
         [LOOK_QUIET] = {skin->quiet, skin->muted, skin->text, skin->bg},
         [LOOK_CLEAR] = {skin->bg, skin->text, skin->text, skin->bg},
-        [LOOK_PLATE] = {skin->tint, skin->tint_text, skin->text, skin->bg},
         [LOOK_BLUE] = {skin->blue, skin->mark_text, skin->blue_pushed, skin->mark_pushed_text},
         [LOOK_RED] = {skin->red, skin->mark_text, skin->red_pushed, skin->mark_pushed_text},
         [LOOK_ACTION] = {skin->accent, skin->bg, skin->text, skin->bg},
@@ -215,7 +214,7 @@ static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int
     lv_obj_set_scrollable(o, false);
     lv_obj_set_state_trickle(o, true);   // so that icons turn dark with their button
     fill(o, LOOKS[look].bg, PLACED_RADIUS);
-    if (look == LOOK_CLEAR || look == LOOK_PLATE) lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    if (look == LOOK_CLEAR) lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_color(o, lv_color_hex(LOOKS[look].pressed), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_text_color(o, lv_color_hex(LOOKS[look].fg), 0);
@@ -262,7 +261,6 @@ static void learned_page(const Remote *r)
 {
     Placed p[PLACED_MAX];
     int n = layout_place(r, ui.page, p);
-    bool cross = pad(p, n);
     const char *blue = layout_key(r, K_ACTION), *red = layout_key(r, K_BACK);
     for (int i = 0; i < n; i++) {
         const Slot *slot = p[i].slot;
@@ -271,25 +269,16 @@ static void learned_page(const Remote *r)
             continue;
         }
         const char *id = slot->id;
-        bool up, other_up, on_pad = cross && (is(id, "up") || is(id, "down") || is(id, "left") || is(id, "right") || is(id, "ok"));
-        const char *quantity = rocker(id, &up);
-        bool half = quantity != NULL;
+        bool up, half = rocker(id, &up) != NULL;
         Look look = blue && is(blue, id) ? LOOK_BLUE : red && is(red, id) ? LOOK_RED
-                  : on_pad ? LOOK_PLATE : half ? LOOK_SOLID : used_less(id) ? LOOK_QUIET : LOOK_KEY;
+                  : half ? LOOK_SOLID : used_less(id) ? LOOK_QUIET : LOOK_KEY;
         int b = find_button(r, id);
         lv_obj_t *o = button(lv_screen_active(), DO_SEND, b, look, p[i].x, p[i].y, p[i].w, p[i].h);
         ui.items[ui.count - 1].repeats = slot->repeats;
         ui.items[ui.count - 1].id = slot->id;
-        if (half) {
-            lv_obj_set_style_radius(o, 44, 0);
-            bool paired = false;   // with its other half on the page
-            for (int j = 0; j < n; j++) {
-                const char *other = p[j].slot ? rocker(p[j].slot->id, &other_up) : NULL;
-                paired |= other && is(other, quantity) && other_up != up;
-            }
-            if (paired) lv_obj_add_event_cb(o, square_end, LV_EVENT_DRAW_MAIN_END, up ? o : NULL);
-        }
-        face(o, slot);
+        const Placed *other = other_half(p, n, &p[i]);
+        if (other) rocker_half(o, &p[i], other);
+        else face(o, slot);
     }
 }
 
@@ -405,21 +394,26 @@ static void grid_page(const Remote *r)
     int tiles = 1, shown = 0;
     for (int i = 0; i < r->count; i++) tiles += !strncmp(r->buttons[i].id, "x:", 2);
     int high = tiles <= 2 ? 200 : tiles <= 4 ? 155 : 96, top = tiles <= 2 ? (LIST_END - LIST_Y - high) / 2 : 0;
+    // with a coloured key among them, blue cannot also say which is selected: a ring does
+    bool coloured = false;
+    for (int i = 0; i < r->count; i++)
+        coloured |= !strncmp(r->buttons[i].id, "x:", 2) && icon_dot(r->buttons[i].id + 2) != DOT_NONE;
+    void (*selectable)(lv_obj_t *) = coloured ? focusable : choosable;
     for (int i = 0; i < r->count; i++) {
         const char *id = r->buttons[i].id;
         if (strncmp(id, "x:", 2)) continue;
         lv_obj_t *o = button(column, DO_SEND, i, LOOK_KEY, shown % 2 * (width + 8), top + shown / 2 * (high + 8),
                              width, high);
         ui.items[ui.count - 1].repeats = r->buttons[i].repeats;
-        choosable(o);
-        named_face(o, id, id + 2, width);
+        selectable(o);
+        named_key(o, r, id, width);
         shown++;
     }
     // and the tile that adds one
     lv_obj_t *add = button(column, DO_NEW_BUTTON, 0, LOOK_QUIET, shown % 2 * (width + 8), top + shown / 2 * (high + 8),
                            width, high);
-    choosable(add);
-    icon_word(add, icon(ICON_ADD), "Add button", &kui_font_button);
+    selectable(add);
+    put_icon(add, icon(ICON_PLUS));
     shown++;
     if (ui.cell >= shown) ui.cell = shown - 1;
     lv_obj_t *chosen = ui.items[ui.count - shown + ui.cell].obj;
@@ -552,8 +546,7 @@ static void home_screen(void)
     if (!n) {
         bool restore = ui.store.can_restore;
         lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_ACTION, 101, restore ? 88 : 100, 300, restore ? 124 : 140);
-        lv_obj_align(icon_on(add, icon(ICON_ADD)), LV_ALIGN_LEFT_MID, 38, 0);
-        lv_obj_align(text(add, "Add remote", &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 88, 0);
+        put_word(add, "Add remote", &kui_font_name);
         if (restore)
             put_word(button(lv_screen_active(), DO_RESTORE, 0, LOOK_KEY, 101, 224, 300, 92),
                      "Restore from SD", &kui_font_button);
@@ -633,6 +626,23 @@ lv_obj_t *screen_item(lv_obj_t *column, int what, Look look, int x, int y, int w
 }
 
 void screen_arrow(int what) { arrow(DO_PAGE, what); }
+
+lv_obj_t *screen_pill(int what, const char *word, bool main_one)
+{
+    lv_obj_t *o = button(lv_screen_active(), DO_PAGE, what, LOOK_CLEAR, 340, 0, 96, BAR_H);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_PRESSED);
+    lv_obj_t *pill = box(o, 8, 12, 76, BAR_H - 24);   // that low and narrow, it clears the curve
+    fill(pill, main_one ? skin->accent : skin->tint, LV_RADIUS_CIRCLE);
+    lv_obj_set_state_trickle(pill, true);   // so that the word changes with it
+    lv_obj_set_style_bg_color(pill, lv_color_hex(skin->text), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(pill, lv_color_hex(skin->blue), LV_STATE_CHECKED);
+    lv_obj_t *label = text(pill, word, &kui_font_button, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_color(label, lv_color_hex(main_one ? skin->bg : skin->tint_text), 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(skin->bg), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(label, lv_color_hex(skin->mark_text), LV_STATE_CHECKED);
+    lv_obj_center(label);
+    return o;
+}
 void screen_changed(void) { ui.dirty = true; }
 void screen_submit(Job job) { start(job); }
 int screen_busy(void) { return ui.busy; }

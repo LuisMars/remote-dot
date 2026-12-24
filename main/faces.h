@@ -30,18 +30,18 @@ lv_obj_t *words(const char *s, const lv_font_t *font, uint32_t colour, int x, in
 // A button's icon or word in its middle.
 void put_icon(lv_obj_t *o, const lv_image_dsc_t *source);
 void put_word(lv_obj_t *o, const char *s, const lv_font_t *font);
-// An icon above its word in the middle of a button.
-void icon_word(lv_obj_t *o, const lv_image_dsc_t *source, const char *word, const lv_font_t *font);
 void more_face(lv_obj_t *o);   // for the button that opens the next page
-// A button named in at most two lines, or in one under the icon its name has.
-void named_face(lv_obj_t *o, const char *id, const char *name, int width);
+// A button by its name, in at most two lines: where the name is what matters, as in lists.
+void named_face(lv_obj_t *o, const char *name, int width);
+// The same button on its remote: a colour, a well-known icon, or else the name.
+void named_key(lv_obj_t *o, const Remote *r, const char *id, int width);
 // The quantity a rocker changes, or NULL; up is its top half.
 const char *rocker(const char *id, bool *up);
-// The end of a rocker that meets its other half is squared off, so the two read as one control.
-void square_end(lv_event_t *e);
+// A rocker's other half on the page, or NULL.
+const Placed *other_half(const Placed *p, int n, const Placed *mine);
+// Makes the button o, already at mine, one half of a rocker drawn as one shape with the other.
+void rocker_half(lv_obj_t *o, const Placed *mine, const Placed *other);
 void face(lv_obj_t *o, const Slot *slot);
 int find(const Placed *p, int n, const char *id);
-// The arrows and OK sit on one cross-shaped plate.
-bool pad(const Placed *p, int n);
 // What the D-pad has selected on Home: a thick ring, which the list and the glass cannot cut off.
 void focusable(lv_obj_t *o);

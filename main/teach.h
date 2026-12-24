@@ -5,13 +5,16 @@
 #include "app.h"
 #include "lvgl.h"
 
-typedef enum { LOOK_KEY, LOOK_SOLID, LOOK_CLEAR, LOOK_BLUE, LOOK_RED, LOOK_ACTION, LOOK_PLATE,
+typedef enum { LOOK_KEY, LOOK_SOLID, LOOK_CLEAR, LOOK_BLUE, LOOK_RED, LOOK_ACTION,
                LOOK_QUIET, LOOK_SECOND } Look;
-// PLATE: on the cross, clear. QUIET: a key used less. SECOND: the other choice, red at its edge only.
+// QUIET: a key used less. SECOND: the other choice, red at its edge only.
 
 // What teach.c gets from ui.c.
 lv_obj_t *screen_button(int what, Look look, int x, int y, int w, int h);   // a tap calls teach_tap(what)
 void screen_arrow(int what);        // the arrow at the top left, which does the same
+// A word at the right end of the bar, in the accent when it is the screen's one thing to do; CHECKED:
+// the D-pad is on it.
+lv_obj_t *screen_pill(int what, const char *word, bool main_one);
 lv_obj_t *screen_list(int x, int width);   // a column below the bar that scrolls, and a button in one
 lv_obj_t *screen_item(lv_obj_t *column, int what, Look look, int x, int y, int w, int h);
 void screen_changed(void);          // draws it again at the next tick, or at once after an answer

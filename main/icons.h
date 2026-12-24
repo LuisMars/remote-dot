@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The icons: which one a button gets, and how it is coloured. The drawings are in tools/make_icons.py.
+// The icons: which one a button gets, and how it is coloured. tools/make_icons.py makes them.
 #pragma once
 
 #include "remote.h"
 #include "lvgl.h"
 
-// The icon of a slot id, or of a named button ("x:..." and its name); NULL when there is none.
-// alone says that the word is not needed: such icons are drawn larger.
+// The icon of a slot id, or of a named button ("x:..." and its name); NULL when the key says a word.
+// alone: the icon is all the key shows. Else it is a rocker's small sign.
 const lv_image_dsc_t *icon_for(const char *id, const char *label, bool *alone);
 const lv_image_dsc_t *kind_icon(Kind kind, bool large);   // large: for a tile with few neighbours
 
 // The icons that are not a button's.
-typedef enum { ICON_PLUS, ICON_ADD, ICON_PLUS_SIGN, ICON_MINUS_SIGN, ICON_MINUS_SMALL, ICON_BACK,
-               ICON_UP, ICON_EDIT, ICON_RENAME, ICON_LIST, ICON_SD, ICON_TRASH, ICON_PALETTE, ICON_CHECK, ICON_MORE,
-               ICON_TAG, ICON_TAG_LARGE, ICON_COUNT } Icon;
+typedef enum { ICON_PLUS, ICON_PLUS_SIGN, ICON_MINUS_SIGN, ICON_BACK, ICON_PALETTE, ICON_CHECK, ICON_MORE,
+               ICON_TAG_LARGE, ICON_BACKSPACE, ICON_COUNT } Icon;
 const lv_image_dsc_t *icon(Icon which);
 
-// Which coloured key a name stands for: its icon is a ring, to be filled with that colour.
+// 1 or -1 for "Volume up" and "Volume down", whose speaker has a sign beside it; else 0.
+int icon_sign(const char *name);
+
+// Which coloured key a name stands for: such a button is filled with the colour and says nothing.
 typedef enum { DOT_NONE, DOT_RED, DOT_GREEN, DOT_YELLOW, DOT_BLUE } Dot;
 Dot icon_dot(const char *name);
 

@@ -161,7 +161,7 @@ static void show_keys(void)
 
 static void key_face(lv_obj_t *o, const char *label)
 {
-    if (is(label, "Del")) put_word(o, LV_SYMBOL_BACKSPACE, &lv_font_montserrat_32);
+    if (is(label, "Del")) put_icon(o, icon(ICON_BACKSPACE));
     else put_word(o, label, strlen(label) > 1 && !(label[0] >= '0' && label[1] == ' ') ? &kui_font_button
                                                                                         : &kui_font_name);
     if (is(label, "Clear")) lv_obj_set_style_text_letter_space(lv_obj_get_child(o, 0), -1, 0);   // to fit

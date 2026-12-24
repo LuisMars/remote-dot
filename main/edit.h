@@ -12,6 +12,7 @@ void edit_button(Remote *r, int index, const char *id);   // and the screen of o
 // from_menu: going back leads to the Edit screen.
 void edit_add_button(Remote *r, bool fresh, int index, bool from_menu, const char *name);
 void edit_new_remote(Remote *r);        // a new remote, ours to free: its name, then its first button's
+void edit_new_mix(Remote *r);           // the same, then buttons of the other remotes are ticked
 
 // NFC tags. What a tag may do over the screen shown: act now (Edit's menu, Link a tag), wait until the
 // screen is left (a change, its result, the lists), or be forgotten (typing and questions). Link a tag

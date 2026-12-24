@@ -2,44 +2,33 @@
 #include "icons.h"
 #include "skin.h"
 #include "icon_masks.h"
-#include <ctype.h>
 #include <string.h>
 #include <strings.h>
 
 typedef struct { const char *key; const lv_image_dsc_t *icon; } Named;
 
-// Everyone knows these: they stand alone.
+// Everyone knows these: a key shows the icon and no word.
 static const Named ALONE[] = {
     {"power", &power_48},     {"mute", &mute_48},       {"home", &home_48},     {"play", &play_pause_48},
     {"pause", &pause_48},     {"rewind", &rewind_48},   {"forward", &forward_48},
     {"up", &up_48},           {"down", &down_48},       {"left", &left_48},     {"right", &right_48},
-    {"back", &back_48},
+    {"timer", &timer_48},
 };
 
-// And these help, above their word.
-static const Named SLOTS[] = {
-    {"input", &input_40},         {"menu", &menu_40},           {"ok", &ok_40},
-    {"vol_up", &volume_32},       {"vol_down", &volume_32},     {"ch_up", &ch_32},          {"ch_down", &ch_32},
-    {"bass_up", &bass_32},        {"bass_down", &bass_32},      {"speed_up", &speed_32},    {"speed_down", &speed_32},
-    {"speed_1", &speed1_40},      {"speed_2", &speed2_40},      {"speed_3", &speed3_40},
-    {"swing", &swing_40},         {"timer", &timer_40},         {"on", &on_40},             {"off", &off_40},
-    {"brighter", &sun_32},        {"dimmer", &sun_32},          {"warmer", &flame_40},      {"cooler", &snow_40},
+// The small sign between a rocker's + and -. Channel and bass say their word there.
+static const Named SIGNS[] = {
+    {"vol_up", &speaker_40},      {"vol_down", &speaker_40},  {"speed_up", &fan_sign_40},
+    {"speed_down", &fan_sign_40}, {"brighter", &sun_40},      {"dimmer", &sun_40},
 };
 
-// Names people give their own buttons, whatever the case. No brands.
+// Whole names that say what a button does as well as an icon can. Any other name stays a word.
 static const Named NAMES[] = {
-    {"subtitles", &subtitles_40}, {"cc", &subtitles_40},       {"guide", &guide_40},       {"info", &info_40},
-    {"settings", &settings_40},   {"sleep", &sleep_40},        {"search", &search_40},     {"record", &record_40},
-    {"stop", &stop_40},           {"next", &next_40},          {"previous", &previous_40}, {"eject", &eject_40},
-    {"red", &dot_40},             {"green", &dot_40},          {"yellow", &dot_40},        {"blue", &dot_40},
-    {"bluetooth", &bluetooth_40}, {"usb", &usb_40},            {"hdmi", &hdmi_40},         {"picture", &picture_40},
-    {"sound", &sound_40},         {"eco", &eco_40},            {"heat", &flame_40},        {"cool", &snow_40},
-    {"dry", &dry_40},             {"night", &night_40},        {"timer", &timer_40},       {"lock", &lock_40},
-    // and the words the layouts use, for a remote of one's own
-    {"power", &power_40},         {"mute", &mute_40},          {"home", &home_40},         {"back", &back_40},
-    {"input", &input_40},         {"menu", &menu_40},          {"play", &play_40},         {"pause", &pause_40},
-    {"play/pause", &play_pause_40}, {"rewind", &rewind_40},    {"fast forward", &forward_40},
-    {"swing", &swing_40},         {"on", &on_40},              {"off", &off_40},
+    {"power", &power_48},         {"mute", &mute_48},           {"home", &home_48},       {"play", &play_48},
+    {"pause", &pause_48},         {"play/pause", &play_pause_48}, {"rewind", &rewind_48},
+    {"fast forward", &forward_48}, {"stop", &stop_48},          {"next", &next_48},       {"previous", &previous_48},
+    {"record", &record_48},       {"eject", &eject_48},         {"search", &search_48},   {"settings", &settings_48},
+    {"info", &info_48},           {"subtitles", &subtitles_48}, {"cc", &subtitles_48},    {"timer", &timer_48},
+    {"volume up", &speaker_40},   {"volume down", &speaker_40},
 };
 
 #define FIND(table, key) find(table, sizeof table / sizeof table[0], key, strlen(key))
@@ -67,15 +56,21 @@ const lv_image_dsc_t *icon_for(const char *id, const char *label, bool *alone)
     if (strncmp(id, "x:", 2)) {
         const lv_image_dsc_t *found = FIND(ALONE, id);
         *alone = found != NULL;
-        return found ? found : FIND(SLOTS, id);
+        return found ? found : FIND(SIGNS, id);
     }
     size_t n;
     const char *name = trimmed(label, &n);
-    size_t number = n;   // "HDMI 2" is HDMI still
-    while (number && isdigit((unsigned char)name[number - 1])) number--;
-    while (number && name[number - 1] == ' ') number--;
-    if (number == 4 && !strncasecmp(name, "hdmi", 4)) n = number;
-    return find(NAMES, sizeof NAMES / sizeof NAMES[0], name, n);
+    const lv_image_dsc_t *found = find(NAMES, sizeof NAMES / sizeof NAMES[0], name, n);
+    *alone = found != NULL;
+    return found;
+}
+
+int icon_sign(const char *name)
+{
+    size_t n;
+    name = trimmed(name, &n);
+    if (n == 9 && !strncasecmp(name, "volume up", n)) return 1;
+    return n == 11 && !strncasecmp(name, "volume down", n) ? -1 : 0;
 }
 
 Dot icon_dot(const char *name)
@@ -92,7 +87,7 @@ Dot icon_dot(const char *name)
 const lv_image_dsc_t *kind_icon(Kind kind, bool large)
 {
     static const lv_image_dsc_t *const icons[KIND_COUNT][2] = {
-        [TV] = {&tv_64, &tv_96},       [SOUNDBAR] = {&soundbar_64, &soundbar_96}, [FAN] = {&fan_64, &fan_96},
+        [TV] = {&tv_64, &tv_96},         [SOUNDBAR] = {&soundbar_64, &soundbar_96}, [FAN] = {&fan_64, &fan_96},
         [LIGHTS] = {&bulb_64, &bulb_96}, [OTHER] = {&other_64, &other_96},
     };
     return icons[kind][large];
@@ -101,15 +96,11 @@ const lv_image_dsc_t *kind_icon(Kind kind, bool large)
 const lv_image_dsc_t *icon(Icon which)
 {
     static const lv_image_dsc_t *const icons[ICON_COUNT] = {
-        [ICON_PLUS] = &plus_48,             [ICON_ADD] = &plus_40,
-        [ICON_PLUS_SIGN] = &plus_big_48,    [ICON_MINUS_SIGN] = &minus_big_48,
-        [ICON_MINUS_SMALL] = &minus_small_32,
-        [ICON_BACK] = &chevron_30,          [ICON_UP] = &up_48,
-        [ICON_EDIT] = &pencil_40,           [ICON_RENAME] = &keyboard_40,
-        [ICON_LIST] = &list_40,             [ICON_SD] = &sd_40,
-        [ICON_TRASH] = &trash_40,           [ICON_PALETTE] = &palette_40,
-        [ICON_CHECK] = &check_30,          [ICON_MORE] = &more_40,
-        [ICON_TAG] = &tag_40,               [ICON_TAG_LARGE] = &tag_96,
+        [ICON_PLUS] = &plus_48,
+        [ICON_PLUS_SIGN] = &plus_sign_44,   [ICON_MINUS_SIGN] = &minus_sign_44,
+        [ICON_BACK] = &chevron_30,          [ICON_PALETTE] = &palette_40,
+        [ICON_CHECK] = &check_30,           [ICON_MORE] = &more_48,
+        [ICON_TAG_LARGE] = &tag_96,         [ICON_BACKSPACE] = &backspace_40,
     };
     return icons[which];
 }

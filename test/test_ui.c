@@ -10,6 +10,7 @@
 #include "lvgl.h"
 #include "src/misc/lv_text_private.h"
 #include <assert.h>
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -290,6 +291,7 @@ static int check_bar(const char *screen, int i)
 
 // Every colour on screen is one of the skin's. A tile of the skin page wears its own skin.
 #define SKIN_TILE LV_STATE_USER_3
+#define JOINED LV_STATE_USER_4   // half a rocker that is drawn as one shape with the other: shape, sign, small sign
 
 static bool skin_has(const Skin *s, uint32_t c)
 {
@@ -351,8 +353,24 @@ static void check(const char *screen)
             double ratio = contrast(lv_obj_get_style_image_recolor(o, LV_PART_MAIN), behind(i));
             CHECK(ratio >= 4.5, "an icon at %d,%d has contrast %.2f", (int)a.x1, (int)a.y1, ratio);
         }
+        // the shape of a joined rocker is told from the glass; its small sign, cut in two, stays clear of the sign
+        if (lv_obj_has_state(o, JOINED) && lv_obj_is_clickable(o)) {
+            lv_obj_t *shape = lv_obj_get_child(o, 0), *sign = lv_obj_get_child(o, 1), *small = lv_obj_get_child(o, 2);
+            double tone = contrast(lv_obj_get_style_bg_color(shape, 0), lv_color_hex(skin->bg));
+            double need = lv_color_eq(lv_obj_get_style_bg_color(shape, 0), lv_color_hex(skin->quiet)) ? 1.095 : 1.175;
+            CHECK(tone >= need, "rocker at %d,%d has a tone of %.3f", (int)a.x1, (int)a.y1, tone);
+            lv_area_t whole_shape, big, little;
+            lv_obj_get_coords(shape, &whole_shape);
+            lv_obj_get_coords(sign, &big);
+            lv_obj_get_coords(small, &little);
+            CHECK(little.y1 > big.y2 + 8 || little.y2 < big.y1 - 8, "the small sign crowds at %d,%d", (int)a.x1,
+                  (int)a.y1);
+            CHECK(little.x1 >= whole_shape.x1 && little.x2 <= whole_shape.x2, "the small sign is cut at %d,%d",
+                  (int)a.x1, (int)a.y1);
+        }
         // a label or an icon stays inside the button it names
-        if (lv_obj_is_clickable(parent) && parent != lv_screen_active()) {
+        bool part = lv_obj_has_state(parent, JOINED) && lv_obj_get_index(o) != 1;   // the shape and small sign overhang
+        if (lv_obj_is_clickable(parent) && parent != lv_screen_active() && !part) {
             lv_area_t p;
             lv_obj_get_coords(parent, &p);
             CHECK(a.x1 >= p.x1 && a.y1 >= p.y1 && a.x2 <= p.x2 && a.y2 <= p.y2,
@@ -368,6 +386,9 @@ static void check(const char *screen)
         for (int j = i + 1; j < object_count; j++) {
             if (!lv_obj_is_clickable(objects[j].obj)) continue;
             const lv_area_t *p = &objects[i].seen, *q = &objects[j].seen;
+            // the two halves of a joined rocker touch: they are one key
+            if (lv_obj_has_state(o, JOINED) && lv_obj_has_state(objects[j].obj, JOINED) && p->x1 == q->x1 &&
+                (q->y1 == p->y2 + 1 || p->y1 == q->y2 + 1)) continue;
             int dx = q->x1 - p->x2 - 1 > p->x1 - q->x2 - 1 ? q->x1 - p->x2 - 1 : p->x1 - q->x2 - 1;
             int dy = q->y1 - p->y2 - 1 > p->y1 - q->y2 - 1 ? q->y1 - p->y2 - 1 : p->y1 - q->y2 - 1;
             int gap = key && lv_obj_has_state(objects[j].obj, KEY_STATE) ? 4 : 8;
@@ -437,7 +458,7 @@ static void in_every_skin(const char *screen, bool keep)
     if (!child) {
         const Skin *mine = skin;
         static Places first, now;
-        redraw();   // drawn afresh, so that all five are compared alike
+        redraw();   // drawn afresh, so that every theme is compared alike
         places(lv_screen_active(), &first);
         for (int i = 0; i < SKIN_COUNT; i++) {
             if (&SKINS[i] == mine) continue;
@@ -551,6 +572,16 @@ static lv_obj_t *object_at(lv_obj_t *from, int x, int y, int w, int h)
     return NULL;
 }
 
+// The button at a cell of the layout. Half a joined rocker reaches to the middle of the gap, so it is bigger.
+static lv_obj_t *drawn_at(const Placed *p)
+{
+    lv_obj_t *obj = object_at(lv_screen_active(), p->x, p->y, p->w, p->h);
+    bool up;
+    for (int by = 1; !obj && p->slot && rocker(p->slot->id, &up) && by <= 4; by++)
+        obj = object_at(lv_screen_active(), p->x, up ? p->y : p->y - by, p->w, p->h + by);
+    return obj;
+}
+
 // The drawn button for a slot, on the page shown; NULL id is More.
 static Spot spot(const Remote *r, int page, const char *id)
 {
@@ -559,7 +590,7 @@ static Spot spot(const Remote *r, int page, const char *id)
     for (int i = 0; i < n; i++) {
         const Placed *p = &placed[i];
         if (id ? !p->slot || strcmp(p->slot->id, id) : p->slot != NULL) continue;
-        lv_obj_t *obj = object_at(lv_screen_active(), p->x, p->y, p->w, p->h);
+        lv_obj_t *obj = drawn_at(p);
         if (!obj) printf("%s not drawn at %d,%d %dx%d, page %d\n", id ? id : "More", p->x, p->y, p->w, p->h, page);
         assert(obj);
         return (Spot){p->x + p->w / 2, p->y + p->h / 2, obj};
@@ -586,11 +617,40 @@ static lv_obj_t *find_label(lv_obj_t *from, const char *text)
     return NULL;
 }
 
-static bool says(const char *text) { return find_label(lv_screen_active(), text) != NULL; }
+static lv_obj_t *find_image(lv_obj_t *from, const void *source)
+{
+    if (lv_obj_check_type(from, &lv_image_class) && lv_image_get_src(from) == source && !lv_obj_is_hidden(from))
+        return from;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(from); i++) {
+        lv_obj_t *found = find_image(lv_obj_get_child(from, (int32_t)i), source);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+// What says text: its label, or the icon that stands for it.
+static lv_obj_t *shown(const char *text, bool to_tap)
+{
+    lv_obj_t *label = find_label(lv_screen_active(), text);
+    if (label) return label;
+    const lv_image_dsc_t *source = NULL;
+    bool alone;
+    if (!strcmp(text, "More")) source = icon(ICON_MORE);
+    else if (!strcmp(text, "Add button")) source = icon(ICON_PLUS);
+    else if (!strcmp(text, "Vol")) source = icon_for("vol_up", "", &alone);
+    else if (to_tap) {   // a named button with a well-known name
+        char id[64];
+        snprintf(id, sizeof id, "x:%s", text);
+        source = icon_for(id, text, &alone);
+    }
+    return source ? find_image(lv_screen_active(), source) : NULL;
+}
+
+static bool says(const char *text) { return shown(text, false) != NULL; }
 
 static void tap_text(const char *text)
 {
-    lv_obj_t *label = find_label(lv_screen_active(), text);
+    lv_obj_t *label = shown(text, true);
     assert(label);
     lv_area_t a;
     lv_obj_get_coords(lv_obj_get_parent(label), &a);
@@ -1426,10 +1486,10 @@ static bool teach_spot(Kind kind, const char *id, Spot *found)
     for (int page = 0; page < layout_pages_all(t) && !there; page++) {
         Placed p[PLACED_MAX];
         int n = layout_place_all(t, page, p), drawn = 0;
-        for (int i = 0; i < n; i++) drawn += object_at(lv_screen_active(), p[i].x, p[i].y, p[i].w, p[i].h) != NULL;
+        for (int i = 0; i < n; i++) drawn += drawn_at(&p[i]) != NULL;
         for (int i = 0; drawn == n && i < n && !there; i++) {
             if (!p[i].slot || strcmp(p[i].slot->id, id)) continue;
-            lv_obj_t *o = object_at(lv_screen_active(), p[i].x, p[i].y, p[i].w, p[i].h);
+            lv_obj_t *o = drawn_at(&p[i]);
             *found = (Spot){p[i].x + p[i].w / 2, p[i].y + p[i].h / 2, o}, there = true;
         }
     }
@@ -2248,7 +2308,8 @@ static lv_obj_t *kb_key(const char *label)
 static void tap_key(const char *label)
 {
     lv_area_t a;
-    lv_obj_get_coords(kb_key(label), &a);
+    if (!strcmp(label, "Del")) lv_obj_get_coords(lv_obj_get_parent(find_image(lv_screen_active(), icon(ICON_BACKSPACE))), &a);
+    else lv_obj_get_coords(kb_key(label), &a);
     tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
 }
 
@@ -2278,6 +2339,7 @@ static const Signal *named_signal(Remote *r, const char *name)
 static bool selected(const char *name)
 {
     lv_obj_t *label = find_exact(lv_screen_active(), name);
+    if (!label) label = shown(name, true);   // a tile that shows an icon
     return label && is_colour(lv_obj_get_parent(label), skin->blue);
 }
 
@@ -2311,7 +2373,7 @@ static void test_typing(void)
     assert(!says("Enter a name"));
     tap_key("Done");
     assert(says("Enter a name"));
-    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key("Del");
 
     // the taps of a keypad cycle, and a name starts with a capital
     tap_key("2 abc");
@@ -2321,8 +2383,8 @@ static void test_typing(void)
     run(900);
     tap_key("2 abc");
     assert(field("Ba"));
-    tap_key(LV_SYMBOL_BACKSPACE);
-    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key("Del");
+    tap_key("Del");
     assert(field("Button name"));
 
     type_keys("netflix");
@@ -2331,7 +2393,7 @@ static void test_typing(void)
     tap_key("Done");
     assert(says("That name is used") && !jobs);
     shot("type_name_used");
-    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key("Del");
     assert(field("Netfli"));
 
     // other layers, and capitals by choice
@@ -2640,24 +2702,28 @@ static void test_other(void)
     type_keys("tv");
     tap_key("Done");
     assert(says("That name is used"));
-    tap_key(LV_SYMBOL_BACKSPACE);
-    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key("Del");
+    tap_key("Del");
     go_home();
     assert(says("Soundbar") && says("Other"));
 
-    // the D-pad reaches it, to the right of the four
+    // the D-pad reaches it, to the right of the four, under Mix
     key(K_RIGHT);
     key(K_RIGHT);
     key(K_RIGHT);
+    key(K_DOWN);
     shot("add_other_focus");
     key(K_ACTION);
     assert(field("Remote name"));
     type_keys("projector");
     tap_key("Done");
+    tap_text("From your");
     assert(field("Button name"));
-    go_home();   // back to the remote's name, which is still there
+    go_home();   // back to the question, then to the remote's name, which is still there
+    go_home();
     assert(field("Projector"));
     tap_key("Done");
+    tap_text("From your");
     type_keys("power");
     tap_key("Done");
     assert(says("Press Power") && library->count == 1);
@@ -2684,11 +2750,14 @@ static void test_other(void)
     tap_text("Other");
     type_keys("amp");
     tap_key("Done");
+    tap_text("From your");
     type_keys("on");
     tap_key("Done");
     tap_text("Cancel");
     assert(field("On"));   // one step back at a time, with what was typed
     cancelled();
+    go_home();
+    assert(says("From another"));
     go_home();
     assert(field("Amp"));
     go_home();
@@ -2875,8 +2944,8 @@ static void test_rename(void)
     assert(says("Rename remote") && !jobs);
 
     tap_row("Rename remote");
-    tap_key(LV_SYMBOL_BACKSPACE);
-    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key("Del");
+    tap_key("Del");
     type_keys("fan");
     tap_key("Done");
     assert(says("That name is used") && !jobs);
@@ -2979,7 +3048,7 @@ static void test_named_buttons(void)
 
     // a change of case only is a change
     tap_text("Rename");
-    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key("Del");
     tap_key("ABC");
     tap_key("S");
     tap_key("Done");
@@ -3202,31 +3271,38 @@ static void test_playback_icons(void)
 
 static void test_icons(void)
 {
+    // everyone knows these: icon alone
     static const char *const universal[] = {"power", "mute", "home", "play", "pause", "rewind", "forward", "up",
-                                            "down", "left", "right", "back"};
+                                            "down", "left", "right", "timer"};
+    // and these have the small sign between a rocker's + and -; every other key says its word
+    static const char *const signs[] = {"vol_up", "vol_down", "speed_up", "speed_down", "brighter", "dimmer"};
     for (int k = 0; k < KIND_COUNT; k++)
         for (int i = 0; i < LAYOUTS[k].count; i++) {
             const Slot *slot = &LAYOUTS[k].slots[i];
-            bool alone, up, expected = false;
-            for (size_t u = 0; u < sizeof universal / sizeof universal[0]; u++)
-                expected |= !strcmp(slot->id, universal[u]);
-            const lv_image_dsc_t *icon = icon_for(slot->id, slot->label, &alone);
-            if (!icon) printf("no icon for %s\n", slot->id);
-            assert(icon && alone == expected);
-            assert((int)icon->header.w == (alone ? 48 : rocker(slot->id, &up) ? 32 : 40));
+            bool alone, expected = false, sign = false;
+            for (size_t u = 0; u < sizeof universal / sizeof universal[0]; u++) expected |= !strcmp(slot->id, universal[u]);
+            for (size_t u = 0; u < sizeof signs / sizeof signs[0]; u++) sign |= !strcmp(slot->id, signs[u]);
+            const lv_image_dsc_t *source = icon_for(slot->id, slot->label, &alone);
+            if (!source == (expected || sign)) printf("icon of %s\n", slot->id);
+            assert(!source != (expected || sign) && alone == expected);
+            if (source) assert((int)source->header.w == (alone ? 48 : 40));
         }
     static const char *const names[] = {
-        "Subtitles", "CC", "Guide", "Info", "Settings", "Sleep", "Search", "Record", "Stop", "Next", "Previous",
-        "Eject", "Red", "Green", "Yellow", "Blue", "Bluetooth", "USB", "HDMI", "Picture", "Sound", "Eco", "Heat",
-        "Cool", "Dry", "Night", "Timer", "Lock", "subtitles", "  cc ", "hdmi", "HDMI 2", " NIGHT"};
+        "Power", "Mute", "Play", "Pause", "Play/Pause", "Rewind", "Fast forward", "Home", "Stop", "Next",
+        "Previous", "Record", "Eject", "Search", "Settings", "Info", "Subtitles", "CC", "Volume up",
+        "Volume down", "Timer", "subtitles", "  cc ", " STOP"};
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         char id[LABEL_MAX + 3];
         snprintf(id, sizeof id, "x:%s", names[i]);
-        bool alone = true;
+        bool alone = false;
         if (!icon_for(id, names[i], &alone)) printf("no icon for '%s'\n", names[i]);
-        assert(icon_for(id, names[i], &alone) && !alone);
+        assert(icon_for(id, names[i], &alone) && alone);
     }
-    static const char *const none[] = {"Netflix", "netflix", "HDMI cable box", "Reddish", "", "   ", "Sto"};
+    assert(icon_sign("Volume up") == 1 && icon_sign(" volume DOWN") == -1 && !icon_sign("Mute"));
+    // when in doubt, the word
+    static const char *const none[] = {"Netflix", "Guide", "Sleep", "HDMI", "HDMI 1", "Picture", "Night", "Lock",
+                                       "Bluetooth", "USB", "Back", "Input", "Menu", "On", "Stop it", "Red", "",
+                                       "   ", "Sto"};
     for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) {
         char id[LABEL_MAX + 3];
         snprintf(id, sizeof id, "x:%s", none[i]);
@@ -3235,16 +3311,195 @@ static void test_icons(void)
     }
 }
 
-// The named buttons with icons of their own, and the dot of a coloured key.
-static void test_icon_screens(void)
+// Every mask says which file it came from, the file is here with its licence, and no file is kept unused.
+static void test_icon_sources(void)
 {
-    Remote *r = make(OTHER, "Projector", "x:Red x:Green x:Yellow x:Blue x:HDMI_1 x:Netflix x:Sleep x:Picture "
-                                         "x:Subtitles x:Bluetooth x:Power x:Living_room_lamp");
+    static char header[1 << 21];
+    FILE *f = fopen("main/icon_masks.h", "r");
+    assert(f);
+    size_t n = fread(header, 1, sizeof header - 1, f);
+    fclose(f);
+    assert(n && n < sizeof header - 1);
+    header[n] = 0;
+    int sources = 0, masks = 0;
+    for (const char *p = header; (p = strstr(p, "lv_image_dsc_t ")); p++) masks++;
+    for (const char *p = header; (p = strstr(p, "// source: ")); p++, sources++) {
+        char path[128] = "tools/";
+        size_t length = strcspn(p + 11, "\n");
+        assert(!strncmp(p + 11, "phosphor/", 9) && length < sizeof path - 7);
+        strncat(path, p + 11, length);
+        FILE *source = fopen(path, "r");
+        if (!source) printf("no file %s\n", path);
+        assert(source);
+        fclose(source);
+    }
+    assert(masks && sources == masks);
+    FILE *licence = fopen("tools/phosphor/LICENSE", "r");
+    assert(licence);
+    fclose(licence);
+    DIR *folder = opendir("tools/phosphor");
+    assert(folder);
+    for (struct dirent *e; (e = readdir(folder));) {
+        if (!strstr(e->d_name, ".svg")) continue;
+        char line[300];
+        snprintf(line, sizeof line, "// source: phosphor/%s\n", e->d_name);
+        if (!strstr(header, line)) printf("%s is not used\n", e->d_name);
+        assert(strstr(header, line));
+    }
+    closedir(folder);
+}
+
+// ---- One thing per key ----
+
+// The labels and icons on a button.
+static int things(lv_obj_t *o)
+{
+    int n = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *child = lv_obj_get_child(o, (int32_t)i);
+        n += lv_obj_check_type(child, &lv_label_class) || lv_obj_check_type(child, &lv_image_class);
+    }
+    return n;
+}
+
+static void test_one_thing(void)
+{
+    for (int k = 0; k < OTHER; k++) {
+        Remote *r = make((Kind)k, "Keys", NULL);
+        boot(FINE, 1, &r);
+        tap_text("Keys");
+        for (int page = 0; page < layout_pages(r); page++) {
+            Placed p[PLACED_MAX];
+            int n = layout_place(r, page, p);
+            for (int i = 0; i < n; i++) {
+                Spot s = spot(r, page, p[i].slot ? p[i].slot->id : NULL);
+                bool up;
+                // half a rocker: its shape, its sign and the small one between
+                int want = p[i].slot && rocker(p[i].slot->id, &up) ? 2 : 1;
+                if (things(s.obj) != want) printf("%s: %d things\n", p[i].slot ? p[i].slot->id : "More", things(s.obj));
+                assert(things(s.obj) == want);
+            }
+            if (layout_pages(r) > 1) tap_slot(r, page, NULL);
+        }
+    }
+}
+
+static const Signal *signal_of(Remote *r, const char *id) { return &remote_button(r, id)->signal[0]; }
+
+static void test_rockers(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    Placed p[PLACED_MAX];
+    int n = layout_place(r, 0, p);
+    const Placed *up = &p[find(p, n, "vol_up")], *down = &p[find(p, n, "vol_down")];
+    int x = up->x + up->w / 2, top = up->y, bottom = down->y + down->h, mid = (up->y + up->h + down->y) / 2;
+    assert(down->y - (up->y + up->h) == 8);
+    // which half sends what, to the edges, and the gap goes to the nearer one
+    const struct { int y; const char *id; } taps[] = {{top + 2, "vol_up"},    {up->y + up->h / 2, "vol_up"},
+                                                      {mid - 1, "vol_up"},    {mid + 1, "vol_down"},
+                                                      {bottom - 3, "vol_down"}};
+    jobs = 0;
+    for (size_t i = 0; i < sizeof taps / sizeof taps[0]; i++) {
+        tap(x, taps[i].y);
+        assert(jobs == (int)i + 1 && last.signal == signal_of(r, taps[i].id));
+        answer(true);
+    }
+    // a slide onto the other half ends the hold, and presses nothing there
+    jobs = 0;
+    touch(x, top + 40, true);
+    run(200);
+    assert(jobs == 1 && last.signal == signal_of(r, "vol_up"));
+    touch(x, bottom - 40, true);
+    answer(true);
+    run(500);
+    touch(x, bottom - 40, false);
+    assert(jobs == 1);
+    // one drawn shape, and only the half under the finger lights
+    lv_obj_t *a = spot(r, 0, "vol_up").obj, *b = spot(r, 0, "vol_down").obj;
+    lv_obj_t *shape_a = lv_obj_get_child(a, 0), *shape_b = lv_obj_get_child(b, 0);
+    lv_area_t first, second;
+    lv_obj_get_coords(shape_a, &first);
+    lv_obj_get_coords(shape_b, &second);
+    assert(!lv_memcmp(&first, &second, sizeof first) && first.y1 == top && first.y2 == bottom - 1);
+    lv_obj_set_state(a, LV_STATE_PRESSED, true);
+    assert(is_colour(shape_a, skin->text) && is_colour(shape_b, skin->tint));
+    lv_obj_set_state(a, LV_STATE_PRESSED, false);
+    // the small sign is the same in both, so that each half shows its part of it
+    lv_obj_t *mid_a = find_image(a, icon_for("vol_up", "", &(bool){0})),
+             *mid_b = find_image(b, icon_for("vol_down", "", &(bool){0}));
+    assert(mid_a && mid_b);
+    lv_obj_get_coords(mid_a, &first);
+    lv_obj_get_coords(mid_b, &second);
+    assert(!lv_memcmp(&first, &second, sizeof first));
+
+    // a lone half is an ordinary key: the sign beside + or -
+    Remote *lone = make(TV, "TV", "vol_up mute");
+    boot(FINE, 1, &lone);
+    tap_text("TV");
+    Spot s = spot(lone, 0, "vol_up");
+    assert(things(s.obj) == 2 && find_image(s.obj, icon(ICON_PLUS_SIGN)) && is_colour(s.obj, skin->tint) &&
+           lv_obj_get_style_bg_opa(s.obj, 0) == LV_OPA_COVER);
+    usable("lone_rocker");
+    Remote *ch = make(TV, "TV", "ch_down");
+    boot(FINE, 1, &ch);
+    tap_text("TV");
+    assert(says("CH"));
+    usable("lone_channel");
+
+    // teaching lights and fills the halves apart, and they still make one shape
+    add("TV", 0, NULL);
+    lv_obj_t *lit_half = NULL, *other = NULL;
+    Spot found;
+    bool there = teach_spot(TV, "vol_up", &found);
+    assert(there);
+    lit_half = found.obj;
+    there = teach_spot(TV, "vol_down", &found);
+    assert(there);
+    other = found.obj;
+    assert(is_colour(lv_obj_get_child(lit_half, 0), skin->accent) && is_colour(lv_obj_get_child(other, 0), skin->quiet));
+    lv_obj_get_coords(lv_obj_get_child(lit_half, 0), &first);
+    lv_obj_get_coords(lv_obj_get_child(other, 0), &second);
+    assert(!lv_memcmp(&first, &second, sizeof first));
+}
+
+// The i-th tile of the named buttons; the one that adds comes last.
+static lv_obj_t *named_tile(int i) { return lv_obj_get_child(lv_obj_get_parent(lv_obj_get_parent(shown("Netflix", false))), i); }
+
+static void test_named_faces(void)
+{
+    Remote *r = make(OTHER, "Projector", "x:Power x:Netflix x:Red x:Blue x:Subtitles x:CC x:Volume_up x:Volume_down "
+                                         "x:HDMI_1 x:Green x:Yellow");
     boot(FINE, 1, &r);
     tap_text("Projector");
-    shot("named_icons");
-    for (int i = 0; i < 4; i++) key(K_DOWN);
-    shot("named_icons_scrolled");
+    bool alone;
+    assert(things(named_tile(0)) == 1 && find_image(named_tile(0), icon_for("x:Power", "Power", &alone)));
+    assert(things(named_tile(1)) == 1 && says("Netflix"));
+    // a coloured key is its colour and nothing else
+    const uint32_t colours[] = {skin->red, skin->blue, skin->green, skin->yellow};
+    const int at[] = {2, 3, 9, 10};
+    for (int i = 0; i < 4; i++)
+        assert(!things(named_tile(at[i])) && is_colour(named_tile(at[i]), colours[i]));
+    // so the choice is a ring here, not the blue fill
+    key(K_RIGHT);
+    key(K_LEFT);
+    assert(is_colour(named_tile(0), skin->key) && lv_obj_has_state(named_tile(0), LV_STATE_CHECKED) &&
+           lv_obj_get_style_border_width(named_tile(0), 0) > 0);
+    // two that would look alike both say their names; volume up and down differ by their sign
+    assert(says("Subtitles") && says("CC"));
+    assert(things(named_tile(6)) == 2 && find_image(named_tile(6), icon(ICON_PLUS_SIGN)) && !says("Volume"));
+    assert(things(named_tile(7)) == 2 && find_image(named_tile(7), icon(ICON_MINUS_SIGN)));
+    assert(says("HDMI 1") && things(named_tile(8)) == 1);
+    // and the one that adds is a plus
+    assert(things(named_tile(11)) == 1 && find_image(named_tile(11), icon(ICON_PLUS)));
+    jobs = 0;
+    lv_area_t a;
+    lv_obj_get_coords(named_tile(2), &a);
+    tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+    assert(jobs == 1 && last.signal == signal_of(r, "x:Red"));
+    answer(true);
+    shot("named_faces");
 }
 
 // ---- Polish ----
@@ -3275,13 +3530,11 @@ static void test_polish(void)
     assert(biggest_icon(button_of("TV"), &icons) == 96);
     tap_text("TV");
 
-    // both halves of a rocker: the icon, and a sign that is bigger than it, over the word
     Spot vol = spot(r, 0, "vol_up");
-    assert(biggest_icon(vol.obj, &icons) == 48 && icons == 2 && find_label(vol.obj, "Vol"));
-
     // the keys used less step back; the ones used most do not
     Spot input = spot(r, 0, "input"), power = spot(r, 0, "power");
-    assert(is_colour(input.obj, skin->quiet) && is_colour(power.obj, skin->key) && is_colour(vol.obj, skin->tint));
+    assert(is_colour(input.obj, skin->quiet) && is_colour(power.obj, skin->key) &&
+           is_colour(lv_obj_get_child(vol.obj, 0), skin->tint));
     assert(lv_color_eq(lv_obj_get_style_text_color(input.obj, 0), lv_color_hex(skin->muted)));
 
     // a key gives way at once under the finger, once it has been drawn, and eases back
@@ -3298,10 +3551,10 @@ static void test_polish(void)
     assert(!lv_obj_get_style_transform_width(power.obj, 0));
 
     // one or two named buttons are large
-    Remote *lamp = make(OTHER, "Lamp", "x:Power x:Red");
+    Remote *lamp = make(OTHER, "Lamp", "x:Warm x:Red");
     boot(FINE, 1, &lamp);
     tap_text("Lamp");
-    assert(lv_obj_get_height(button_of("Red")) >= 150);
+    assert(lv_obj_get_height(button_of("Warm")) >= 150);
 
     // the second choice is a dark or pale red, so that the main one wins
     add("TV", 0, NULL);
@@ -3454,28 +3707,6 @@ static void test_skin_switching(void)
 }
 
 // ---- Playback ----
-
-// Whether the button is squared off near its lower left corner, where a rocker's two halves meet.
-static bool squared(Spot s)
-{
-    lv_area_t a;
-    lv_obj_get_coords(s.obj, &a);
-    lv_obj_invalidate(lv_screen_active());
-    lv_refr_now(NULL);
-    return (pixels[a.y2 - 6][a.x1 + 6] & 0xFFFFFF) == (lv_color_to_u32(lv_obj_get_style_bg_color(s.obj, 0)) & 0xFFFFFF);
-}
-
-static void test_volume_halves(void)
-{
-    static const struct { const char *ids; bool paired; } cases[] = {{"vol_up mute", false}, {"vol_up vol_down", true},
-                                                                      {"vol_up vol_down mute", true}};
-    for (int i = 0; i < 3; i++) {
-        Remote *r = make(TV, "TV", cases[i].ids);
-        boot(FINE, 1, &r);
-        tap_text("TV");
-        assert(squared(spot(r, 0, "vol_up")) == cases[i].paired);
-    }
-}
 
 #define OLD_TV "power input mute back up home left ok right menu down vol_up vol_down ch_up ch_down"
 
@@ -4166,6 +4397,9 @@ static void queued_delete(void)   // behind Home's sync
     assert(last.kind == JOB_SYNC && says("One moment"));
 }
 static void add_kind(void) { tap_text("Add\nremote"); }
+static void copy_remote(void) { open_button_name(); tap_text("From another"); }
+static void copy_button(void) { copy_remote(); tap_text("Fan"); }
+static void tick_list(void) { add_kind(); tap_text("Mix"); type_keys("all"); tap_key("Done"); }
 static void teach_walk(void) { open_menu(); tap_row("Teach buttons"); }
 static void teach_again(void) { open_one(); tap_text("Teach again"); }
 static void teach_pressed(void) { teach_walk(); press(3, false); }
@@ -4188,6 +4422,8 @@ static const struct { const char *name; void (*reach)(void); Mood mood; } STATES
     {"delete queued", queued_delete, WAITS},      {"save failed", save_failed, WAITS},
     {"delete failed", delete_failed, WAITS},      {"deleted", deleted, WAITS},
     {"restore result", restore_result, WAITS},    {"linked", link_shown, WAITS},
+    {"choose a remote", copy_remote, NEVER},      {"choose its button", copy_button, NEVER},
+    {"tick list", tick_list, NEVER},
     {"add: kind", add_kind, NEVER},       {"add: name", new_name, NEVER},
     {"teaching", teach_walk, NEVER},      {"teaching one", teach_again, NEVER},
     {"press again", teach_pressed, NEVER},        {"teach: saving", teach_save_out, NEVER},
@@ -4345,11 +4581,11 @@ static void test_copied_send(void)
         for (int i = 0; i < 2; i++) {
             const char *name = i ? "Mute" : "Volume up";
             jobs = 0;
-            lv_obj_t *o = lv_obj_get_parent(find_label(lv_screen_active(), name));
+            lv_obj_t *o = lv_obj_get_parent(shown(name, true));
             lv_area_t a;
             lv_obj_get_coords(o, &a);
             if (by_key) {
-                if (i != (int)is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Mute")), skin->blue))
+                if (i != (int)selected("Mute"))
                     key(i ? K_RIGHT : K_LEFT);
                 ui_key(K_ACTION, true);
             } else touch((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, true);
@@ -4362,6 +4598,453 @@ static void test_copied_send(void)
             if (out) answer(true);
             assert(jobs == (i ? 1 : 4));
         }
+}
+
+static bool same_bytes(const Signal *a, const Signal *b) { return a->n == b->n && !memcmp(a->us, b->us, a->n * sizeof a->us[0]); }
+
+// Scrolls a tile into view and taps it: the i-th of the list on screen, headings not counted.
+static void tap_tile(lv_obj_t *column, int i)
+{
+    int seen = -1;
+    for (uint32_t c = 0; c < lv_obj_get_child_count(column); c++) {
+        lv_obj_t *o = lv_obj_get_child(column, (int32_t)c);
+        if (!lv_obj_is_clickable(o) || ++seen != i) continue;
+        lv_obj_scroll_to_view(o, LV_ANIM_OFF);
+        run(20);
+        lv_area_t a;
+        lv_obj_get_coords(o, &a);
+        tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+        return;
+    }
+    assert(0);
+}
+
+// The list that holds the tile or heading with this text.
+static lv_obj_t *column_of(const char *s)
+{
+    lv_obj_t *label = find_label(lv_screen_active(), s);
+    assert(label);
+    lv_obj_t *o = lv_obj_get_parent(label);
+    while (!lv_obj_is_scrollable(o) || o == lv_screen_active()) o = lv_obj_get_parent(o);
+    return o;
+}
+
+static bool chosen(const char *name) { return is_colour(lv_obj_get_parent(find_label(lv_screen_active(), name)), skin->blue); }
+
+static Remote *amp_remote(void)
+{
+    Remote *amp = make(SOUNDBAR, "Soundbar", "vol_up power x:Night");
+    amp->sends = 3;
+    return amp;
+}
+
+// "Add button" when another remote has something to copy.
+static void test_copy_added(void)
+{
+    Remote *two[] = {make(TV, "TV", "power x:Netflix"), amp_remote()};
+    boot(FINE, 2, two);
+    tap_text("TV");
+    tap_text("More");
+    jobs = 0;
+    tap_text("Add button");
+    assert(says("From your\nold remote") && says("From another\nremote") && !jobs);
+    shot("add_how");
+    tap_text("From your");
+    assert(field("Button name"));
+    go_home();
+    assert(says("From another"));
+    go_home();
+    assert(says("Netflix") && selected("Add button"));
+    tap_text("Add button");
+    key(K_RIGHT);
+    shot("add_how_focus");
+    key(K_ACTION);
+    assert(says("Copy from") && says("Soundbar") && !says("TV"));
+    shot("copy_from");
+    key(K_ACTION);
+    assert(says("Soundbar") && says("Volume up") && says("Power") && says("Night"));
+    shot("copy_keys");
+    key(K_BACK);
+    assert(says("Copy from"));
+    key(K_BACK);
+    assert(says("From another"));
+    tap_text("From another");
+    tap_text("Soundbar");
+    assert(!jobs);
+
+    // a name the TV has already: the remote's goes in front; a failed save leaves nothing
+    tap_text("Power");
+    assert(last.kind == JOB_SAVE && last.remote == two[0] && says("Saving..."));
+    assert(two[0]->count == 3 && remote_button(two[0], "x:Soundbar Power"));
+    done(false);
+    assert(says("Could not save") && two[0]->count == 2 && !remote_button(two[0], "x:Soundbar Power"));
+    shot("copy_failed");
+    go_home();
+    assert(says("Night") && two[0]->count == 2);
+    tap_text("Power");
+    done(false);
+    tap_text("Try again");
+    done(true);
+    Button *b = remote_button(two[0], "x:Soundbar Power");
+    assert(two[0]->count == 3 && b && b->sends == 3 && same_bytes(&b->signal[0], &two[1]->buttons[1].signal[0]));
+    assert(selected("Soundbar Power") && says("Netflix"));
+    shot("copy_added");
+
+    // from Edit, and while Home's sync is out: the copy waits for it
+    go_home();
+    go_home();
+    assert(last.kind == JOB_SYNC && out);
+    open_edit("TV");
+    tap_row("Add button");
+    tap_text("From another");
+    tap_text("Soundbar");
+    tap_text("Night");
+    assert(says("One moment") && two[0]->count == 3);
+    answer(true);
+    run(20);
+    assert(last.kind == JOB_SAVE && two[0]->count == 4 && remote_button(two[0], "x:Night"));
+    done(true);
+    assert(selected("Night"));
+
+    // nothing to copy: the name is asked at once
+    Remote *bare[] = {make(TV, "TV", "power x:Netflix"), make(FAN, "Fan", "")};
+    boot(FINE, 2, bare);
+    tap_text("TV");
+    tap_text("More");
+    tap_text("Add button");
+    assert(field("Button name"));
+
+    // a new remote of one's own: its name, then the question
+    Remote *amp = amp_remote();
+    boot(FINE, 1, &amp);
+    tap_text("Add\nremote");
+    tap_text("Other");
+    type_keys("den");
+    tap_key("Done");
+    assert(says("From another") && library->count == 1);
+    go_home();
+    assert(field("Den"));
+    tap_key("Done");
+    tap_text("From another");
+    tap_text("Soundbar");
+    tap_text("Volume up");
+    assert(last.kind == JOB_SAVE && library->count == 1);
+    done(true);
+    assert(library->count == 2 && library->items[1]->count == 1 && shown("Volume up", true));
+}
+
+// "Mix": a remote filled with ticked buttons.
+static void test_mix(void)
+{
+    Remote *bare = make(FAN, "Fan", "");
+    boot(FINE, 1, &bare);
+    tap_text("Add\nremote");
+    assert(says("Other") && !says("Mix"));
+
+    Remote *three[] = {make(TV, "TV", "power vol_up"), amp_remote(), make(FAN, "Fan", "power swing")};
+    boot(FINE, 3, three);
+    tap_text("Add\nremote");
+    assert(says("Mix") && says("Other") && says("Lights"));
+    shot("add_mix");
+    key(K_RIGHT);   // the D-pad reaches it
+    key(K_RIGHT);
+    key(K_RIGHT);
+    shot("add_mix_focus");
+    key(K_ACTION);
+    assert(field("Remote name"));
+    go_home();
+    tap_text("Mix");
+    type_keys("sofa");
+    tap_key("Done");
+    assert(says("Tick buttons") && !says("Done") && says("TV") && says("Soundbar") && !jobs);
+    shot("tick");
+
+    // ticked in the order tapped; tapping again takes it out, and the rest close up
+    lv_obj_t *column = column_of("Soundbar");
+    tap_tile(column, 2);   // Soundbar Power: the soundbar's slots come in its own order
+    column = column_of("Soundbar");
+    tap_tile(column, 0);
+    column = column_of("Soundbar");
+    tap_tile(column, 3);
+    assert(says("3 chosen") && says("Done"));
+    column = column_of("Soundbar");
+    tap_tile(column, 2);
+    assert(says("2 chosen"));
+    column = column_of("Soundbar");
+    tap_tile(column, 6);   // Fan Power
+    column = column_of("Soundbar");
+    tap_tile(column, 2);
+    assert(says("4 chosen"));
+    run(20);
+    shot("tick_four");
+
+    // back: nothing is made
+    go_home();
+    assert(field("Sofa") && library->count == 3 && !jobs);
+    go_home();
+    assert(says("Mix"));
+    tap_text("Mix");
+    type_keys("sofa");
+    tap_key("Done");
+    assert(says("Tick buttons"));
+
+    // with the D-pad: blue ticks, and up from the first row reaches Done
+    key(K_DOWN);
+    key(K_ACTION);
+    key(K_RIGHT);
+    key(K_DOWN);
+    key(K_ACTION);
+    assert(says("2 chosen"));
+    shot("tick_keys");
+    for (int i = 0; i < 6; i++) key(K_DOWN);
+    shot("tick_end");
+    for (int i = 0; i < 6; i++) key(K_UP);
+    shot("tick_done_focus");
+    key(K_ACTION);
+    assert(last.kind == JOB_SAVE && says("Saving...") && library->count == 3);
+    Remote *sofa = last.remote;
+    done(false);
+    assert(says("Could not save") && library->count == 3 && !sofa->count);
+    go_home();
+    assert(says("2 chosen"));
+    tap_text("Done");
+    done(false);
+    tap_text("Try again");
+    done(true);
+    assert(library->count == 4 && library->items[3] == sofa && sofa->kind == OTHER && !strcmp(sofa->name, "Sofa"));
+    assert(sofa->count == 2 && !strcmp(sofa->buttons[0].id, "x:Power") &&
+           !strcmp(sofa->buttons[1].id, "x:Volume up") && sofa->order > three[2]->order);
+    assert(sofa->buttons[0].sends == 1 && sofa->buttons[1].sends == 3 && says("Sofa"));
+    shot("mix_two");
+
+    // one label twice: the second is told apart by its remote
+    Remote *again[] = {make(TV, "TV", "power vol_up"), amp_remote(), make(FAN, "Fan", "power swing")};
+    boot(FINE, 3, again);
+    tap_text("Add\nremote");
+    tap_text("Mix");
+    type_keys("sofa");
+    tap_key("Done");
+    static const int order[] = {3, 2, 5, 0, 1, 4};   // amp volume, amp power, fan power, TV power, TV volume, amp night
+    for (int i = 0; i < 6; i++) tap_tile(column_of("Soundbar"), order[i]);
+    shot("tick_clash");
+    tap_text("Done");
+    done(true);
+    sofa = library->items[3];
+    static const char *const names[] = {"x:Volume up", "x:Power", "x:Fan Power", "x:TV Power", "x:TV Volume up",
+                                        "x:Night"};
+    assert(sofa->count == 6);
+    for (int i = 0; i < 6; i++) assert(!strcmp(sofa->buttons[i].id, names[i]));
+    assert(sofa->buttons[0].sends == 3 && sofa->buttons[0].repeats && sofa->buttons[3].sends == 1);
+    shot("mix_page");
+}
+
+// One other remote, four, and as many as there can be beside a new one; and more than a remote holds.
+static void test_mix_many(void)
+{
+    static const char *const names[] = {"TV", "Soundbar", "Fan", "Lights", "Bedroom TV", "Projector",
+                                        "Living room television", "Heater", "Kitchen", "Office fan", "Desk lamp",
+                                        "Hall", "Receiver", "Blinds", "Cooler"};
+    Remote *r[REMOTES_MAX];
+    boot(FINE, 0, NULL);
+    r[0] = make(TV, "TV", NULL);
+    boot(FINE, 1, r);
+    tap_text("Add\nremote");
+    tap_text("Mix");
+    type_keys("all");
+    tap_key("Done");
+    shot("tick_one_remote");
+
+    for (int count = 4; count <= 15; count += 11) {
+        for (int i = 0; i < count; i++) {
+            r[i] = make((Kind)(i % 4), names[i], i % 4 == 0 ? "power vol_up vol_down mute" : i % 4 == 1 ? "vol_up x:Night" : i % 4 == 2 ? "power swing" : "on off");
+        }
+        boot(FINE, count, r);
+        tap_text("Add\n");
+        tap_text("Mix");
+        type_keys("all");
+        tap_key("Done");
+        tap_tile(column_of("Soundbar"), 0);
+        shot(count == 4 ? "tick_four_remotes" : "tick_sixteen");
+    }
+
+    // 48 is all a remote holds
+    for (int i = 0; i < 3; i++) r[i] = make(TV, names[i], NULL);
+    boot(FINE, 3, r);
+    tap_text("Add\nremote");
+    tap_text("Mix");
+    type_keys("all");
+    tap_key("Done");
+    for (int i = 0; i < 49; i++) tap_tile(column_of("Fan"), i);
+    assert(says("48 is the limit"));
+    shot("tick_full");
+    tap_tile(column_of("Fan"), 0);
+    assert(says("47 chosen"));
+    tap_tile(column_of("Fan"), 48);
+    assert(says("48 chosen"));
+    tap_text("Done");
+    done(true);
+    assert(library->count == 4 && library->items[3]->count == BUTTONS_MAX);
+}
+
+// "Copy" beside Skip, while a layout is taught.
+static void test_copy_taught(void)
+{
+    add("TV", 0, NULL);
+    assert(!says("Copy"));
+    Remote *bare = make(FAN, "Fan", "");
+    add("TV", 1, &bare);
+    assert(!says("Copy"));
+
+    Remote *amp = amp_remote();
+    add("TV", 1, &amp);
+    assert(says("Press\nVolume up") && says("Skip") && says("Copy"));
+    shot("teach_copy");
+    tap_text("Copy");
+    assert(listen_cancels == 1 && says("Copy from"));
+    shot("teach_copy_from");
+    go_home();
+    cancelled();
+    assert(says("Press\nVolume up") && last.kind == JOB_LISTEN && out);
+    tap_text("Copy");
+    tap_text("Soundbar");
+    tap_text("Volume up");
+    assert(says("Saving...") && last.kind == JOB_LISTEN);   // once the listen has ended
+    jobs = 0;
+    cancelled();
+    assert(jobs == 1 && last.kind == JOB_SAVE && last.remote->count == 1);
+    Remote *r = last.remote;
+    Button *b = remote_button(r, "vol_up");
+    assert(b && b->sends == 3 && !b->repeats && same_bytes(&b->signal[0], &amp->buttons[0].signal[0]));
+    saved(true);
+    assert(says("Press Power") && last.kind == JOB_LISTEN);
+    LIT(TV, "power");
+
+    // one that could not be saved: tried again, or given up
+    tap_text("Copy");
+    cancelled();
+    tap_text("Soundbar");
+    tap_text("Power");
+    saved(false);
+    assert(says("Could not save") && says("Power is not stored yet"));
+    tap_text("Try again");
+    assert(last.kind == JOB_SAVE);
+    saved(false);
+    go_home();
+    assert(r->count == 1 && !remote_button(r, "power") && library->count == 1 + 1);
+
+    // over a button that was taught: given up, the old one is back
+    const Signal was = remote_button(r, "vol_up")->signal[0];
+    open_edit("TV");
+    tap_row("Teach buttons");
+    cancelled();
+    tap_taught(TV, "vol_up");
+    tap_text("Copy");
+    cancelled();
+    tap_text("Soundbar");
+    tap_text("Night");
+    saved(false);
+    go_home();
+    assert(same_bytes(&remote_button(r, "vol_up")->signal[0], &was) && remote_button(r, "vol_up")->sends == 3);
+
+    // the D-pad: up from the top row is Copy
+    amp = amp_remote();
+    add("TV", 1, &amp);
+    key(K_UP);
+    shot("teach_copy_focus");
+    key(K_DOWN);
+    assert(says("Press\nVolume up"));
+    key(K_UP);
+    key(K_ACTION);
+    assert(says("Copy from"));
+    key(K_ACTION);
+    key(K_ACTION);
+    cancelled();
+    assert(last.kind == JOB_SAVE);
+    saved(true);
+}
+
+static const char *order_of(const Remote *r)
+{
+    static char out_ids[256];
+    *out_ids = 0;
+    for (int i = 0; i < r->count; i++) strcat(out_ids, r->buttons[i].id + (strncmp(r->buttons[i].id, "x:", 2) ? 0 : 2));
+    return out_ids;
+}
+
+// Named buttons in another order.
+static void test_move(void)
+{
+    Remote *one = make(TV, "TV", "power x:A");
+    boot(FINE, 1, &one);
+    open_edit("TV");
+    tap_row("Named buttons");
+    tap_text("A");
+    assert(says("Teach again") && !says("Move"));
+
+    Remote *r = make(TV, "TV", "x:Aa power x:Bb x:Cc x:Dd x:Ee");
+    boot(FINE, 1, &r);
+    open_edit("TV");
+    tap_row("Named buttons");
+    tap_text("Cc");
+    assert(says("Teach again") && says("Rename") && says("Move") && says("Delete"));
+    shot("named_four");
+    // the D-pad moves among the four as they look
+    key(K_DOWN);
+    key(K_DOWN);
+    shot("named_four_focus");
+    key(K_ACTION);
+    assert(says("Tap its new place") && !jobs);
+    shot("move");
+    key(K_LEFT);
+    assert(!strcmp(order_of(r), "AapowerBbCcDdEe") && !jobs);   // only shown, until it is put down
+    shot("move_left");
+    near("0C:0C:0C:0C");   // a tag is dropped
+    assert(says("Tap its new place"));
+    key(K_UP);
+    key(K_BACK);
+    assert(says("Teach again") && !jobs && !strcmp(order_of(r), "AapowerBbCcDdEe"));
+    tap_text("Move");
+    go_home();
+    assert(says("Teach again") && !jobs);
+    tap_text("Move");
+    key(K_ACTION);   // where it was
+    assert(says("Named buttons") && !jobs);
+
+    tap_text("Cc");
+    tap_text("Move");
+    key(K_LEFT);
+    key(K_LEFT);
+    key(K_ACTION);
+    assert(last.kind == JOB_SAVE && !strcmp(order_of(r), "CcpowerAaBbDdEe"));
+    done(false);
+    assert(says("Could not save") && !strcmp(order_of(r), "AapowerBbCcDdEe"));
+    tap_text("Try again");
+    done(false);
+    go_home();
+    assert(says("Named buttons") && !strcmp(order_of(r), "AapowerBbCcDdEe"));
+
+    // by tapping the new place: the last, then the first
+    tap_text("Aa");
+    tap_text("Move");
+    tap_tile(column_of("Ee"), 4);
+    assert(last.kind == JOB_SAVE && !strcmp(order_of(r), "BbpowerCcDdEeAa"));
+    done(true);
+    assert(says("Named buttons") && chosen("Aa"));
+    tap_row("Aa");
+    tap_text("Move");
+    tap_tile(column_of("Ee"), 0);
+    done(true);
+    assert(!strcmp(order_of(r), "AapowerBbCcDdEe"));
+    tap_row("Aa");
+    tap_text("Move");
+    jobs = 0;
+    tap_tile(column_of("Ee"), 0);   // itself
+    assert(says("Named buttons") && !jobs);
+    // and the remote's page has the new order
+    go_home();
+    go_home();
+    tap_text("More");
+    assert(says("Aa"));
 }
 
 // ---- Saving the screen: what the UI says about itself ----
@@ -4432,7 +5115,10 @@ int main(int argc, char **argv)
     lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
 
     test_icons();
-    test_icon_screens();
+    test_icon_sources();
+    test_one_thing();
+    test_rockers();
+    test_named_faces();
     test_polish();
     test_skins();
     test_skin_page();
@@ -4489,7 +5175,6 @@ int main(int argc, char **argv)
     test_delete_remote();
     test_edit_waits();
     test_edit_restore();
-    test_volume_halves();
     test_old_tv();
     test_keyboard_pinned();
     test_names_case();
@@ -4510,6 +5195,11 @@ int main(int argc, char **argv)
     test_tag_from_skins();
     test_tag_duplicates();
     test_copied_send();
+    test_copy_added();
+    test_mix();
+    test_mix_many();
+    test_copy_taught();
+    test_move();
 
     puts("UI tests passed");
     lv_deinit();
