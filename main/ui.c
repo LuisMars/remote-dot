@@ -534,7 +534,10 @@ static void act(const Item *item, Key key, bool held, uint32_t at)
         teach_add();
         ui.dirty = true;
         break;
-    case DO_LEARN: teach_learn(current(), ui.index); break;
+    case DO_LEARN:
+        ui.message_until = ui.idle_at = 0;
+        teach_learn(current(), ui.index);
+        break;
     case DO_TEACH: teach_tap(item->arg); break;
     case DO_OPEN: open_remote(item->arg); break;
     case DO_RESTORE:

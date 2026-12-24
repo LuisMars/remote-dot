@@ -9,6 +9,7 @@
 #define SENDS_MORE 3
 #define QUIET_MS   300    // frames closer than this are one press, as learner_feed counts them
 #define RELEASE_MS 700    // of listening without the held signal, before it counts as a new press
+#define ECHO_MS    400    // two presses that match stay on the button for this long
 #define FRAME_MIN  11     // and shorter ones are nothing
 #define PART_US    6000   // the wave stops at a longer space
 #define PROMPT_X   164    // the bar, right of the arrow's target
@@ -19,7 +20,8 @@ enum {   // what a button does; below STEPS, it is that step of the walk
     W_RELEARN
 };
 
-typedef enum { OFF, CHOOSE, FULL, WALK, SAVE_FAILED, NO_IR, AIM, ASK, OFFER } Phase;
+// HOLD: the walk, shown a moment longer before the test.
+typedef enum { OFF, CHOOSE, FULL, WALK, HOLD, SAVE_FAILED, NO_IR, AIM, ASK, OFFER } Phase;
 
 typedef struct { const Slot *slot; Placed at; uint8_t page; } Step;
 
@@ -42,6 +44,11 @@ static struct {
     int held_n;
     uint32_t since;         // when the held signal was last heard, or listening began again
     const char *same;       // the other button that already sends what was just heard, or NULL
+    Signal echo[2];         // a learned button's two matching presses
+    int echo_step;          // the step they are drawn on, or -1
+    uint32_t echo_until;
+    lv_obj_t *echo_wave;
+    uint8_t sends;          // as it was before any test
     Feel lamp;           // what the LED last showed
     int cue;             // a Feel to play once the screen has changed, or -1
     uint32_t quiet;      // until then, FEEL_WAITING would cut a cue short
@@ -54,9 +61,11 @@ static void say(Feel what)   // teach_tick plays it, after the screen has change
 {
     t.cue = what;
     t.lamp = what;
-    if (what == FEEL_LEARNED) t.quiet = lv_tick_get() + 800;
-    else if (what == FEEL_UNCLEAR) t.quiet = lv_tick_get() + 1500;
+    uint32_t ms = what == FEEL_LEARNED ? 800 : what == FEEL_DONE ? 1200 : what == FEEL_UNCLEAR ? 1500 : 0;
+    if (ms) t.quiet = (lv_tick_get() + ms) | 1;   // 0 is no wait at all
 }
+
+static bool passed(uint32_t at) { return !at || (int32_t)(lv_tick_get() - at) >= 0; }
 
 // Turns off the blue of a listen. The other cues go out by themselves.
 static void dark(void)
@@ -110,6 +119,7 @@ static void light_step(int step)
     if (t.last.n) hold(&t.last, 1);
     t.last.n = 0;
     t.same = NULL;
+    if (step == t.echo_step) t.echo_step = -1;
     learner_start(&t.learner, false);
     cancel();
     t.phase = WALK;
@@ -186,6 +196,8 @@ static void begin(Remote *r, bool fresh, int index)
     t.unwanted = screen_busy() == JOB_LISTEN;   // one from before
     t.held_n = t.last.n = 0;
     t.same = NULL;
+    t.echo_step = -1;
+    t.sends = r->sends;
     t.page = 0;
     t.prompt = t.wave = NULL;
     plan(r->kind);
@@ -251,7 +263,7 @@ static void leave(void)
         if (t.had) *taught(t.lit) = t.before;
         else remote_remove(t.remote, id_of(t.lit));
     }
-    if (t.phase == ASK || t.phase == AIM) t.remote->sends = 1;   // three was only being tried
+    if (t.phase == ASK || t.phase == AIM) t.remote->sends = t.sends;   // three was only being tried
     t.phase = OFF;
     Library *lib = screen_library();
     if (t.fresh && !t.remote->count) {
@@ -294,8 +306,15 @@ static const char *taken_by(const Signal *signals, int count)
     return NULL;
 }
 
-static void learned(void)
+// second: the press that matched the first, to be seen under it; NULL when one was enough.
+static void learned(const Signal *second)
 {
+    t.echo_step = second ? t.lit : -1;
+    if (second) {
+        t.echo[0] = t.learner.heard[0];
+        t.echo[1] = *second;
+        t.echo_until = lv_tick_get() + ECHO_MS;
+    }
     hold(t.learner.heard, t.learner.count);
     t.last.n = 0;
     t.same = NULL;
@@ -350,7 +369,7 @@ static void heard(const Answer *a)
     // after "Same as", the same again is meant; anything else starts over
     if (t.same && (frame || a->n >= SIGNAL_MAX)) {
         if (frame && matches(&s, t.learner.heard, t.learner.count)) {
-            learned();
+            learned(t.learner.count == 1 ? &s : NULL);
             return;
         }
         t.same = NULL;
@@ -360,11 +379,12 @@ static void heard(const Answer *a)
         return;
     }
     bool pressed = !(t.learner.seen && a->at_ms - t.learner.last_ms < QUIET_MS) && a->n >= FRAME_MIN;
+    bool second = t.learner.state == LEARN_AGAIN || t.learner.state == LEARN_THIRD;
     LearnState state = learner_feed(&t.learner, a->us, a->n, a->at_ms);
     if (state == LEARN_SAVED) {
         t.same = taken_by(t.learner.heard, t.learner.count);
         if (!t.same) {
-            learned();
+            learned(second && t.learner.count == 1 ? &s : NULL);
             return;
         }
         hold(t.learner.heard, t.learner.count);
@@ -391,21 +411,41 @@ void teach_answer(const Answer *a)
         t.phase = WALK;
         if (!t.test_due) advance();
         else {
-            t.phase = AIM;
+            t.phase = t.echo_step >= 0 ? HOLD : AIM;
             screen_changed();
         }
     } else if (a->kind == JOB_SEND) {
         t.failed = !a->ok;
         if (a->ok) t.phase = ASK;
+        else if (t.remote->sends > 1) t.phase = AIM;   // there is nothing to ask about
         screen_changed();
         say(a->ok ? FEEL_SENT : FEEL_FAILED);
     }
 }
 
+static void place_wave(lv_obj_t *wave, const Placed *p, bool big);
+
+// Ends the look at two matching presses, once the save is over too.
+static void end_echo(void)
+{
+    if (t.echo_step < 0 || (int32_t)(lv_tick_get() - t.echo_until) < 0) return;
+    if (t.echo_step == t.lit && screen_busy() == JOB_SAVE) return;
+    int step = t.echo_step;
+    t.echo_step = -1;
+    if (t.phase == HOLD) {
+        t.phase = AIM;
+        screen_changed();
+    } else if (t.echo_wave) {
+        place_wave(t.echo_wave, &t.walk[step].at, step == t.lit);
+        lv_obj_invalidate(t.echo_wave);
+    }
+}
+
 void teach_tick(void)
 {
+    end_echo();
     if (listen()) refresh();   // the screen first, then the light
-    if (listening() && t.lamp != FEEL_WAITING && t.lamp != FEEL_AGAIN && (int32_t)(lv_tick_get() - t.quiet) >= 0)
+    if (listening() && t.lamp != FEEL_WAITING && t.lamp != FEEL_AGAIN && passed(t.quiet))
         say(FEEL_WAITING);
     if (t.cue >= 0) feel((Feel)t.cue);
     t.cue = -1;
@@ -441,6 +481,7 @@ void teach_tap(int what)
     } else if (what == W_AGAIN) send();
     else if (what == W_LATER) {
         t.test_due = false;
+        t.remote->sends = t.sends;
         advance();
     } else if (what == W_YES) {
         t.test_due = false;
@@ -451,7 +492,7 @@ void teach_tap(int what)
         t.remote->sends = SENDS_MORE;
         send();
     } else if (what == W_NO) {
-        t.remote->sends = 1;
+        t.remote->sends = t.sends;
         t.phase = OFFER;
         screen_changed();
     } else if (what == W_RELEARN) {
@@ -498,6 +539,7 @@ void teach_key(Key key)
         [FULL] = {W_OK, W_OK, -1},          [SAVE_FAILED] = {W_RETRY, W_DONE, -1},
         [NO_IR] = {W_RETRY, W_DONE, -1},    [AIM] = {W_SEND, W_LATER, -1},
         [ASK] = {W_YES, W_NO, W_AGAIN},     [OFFER] = {W_RELEARN, W_LATER, -1},
+        [HOLD] = {-1, W_DONE, -1},
     };
     int what = -1;
     if (t.phase == CHOOSE) {
@@ -571,7 +613,15 @@ static void draw_wave(lv_event_t *e)
     lv_layer_t *layer = lv_event_get_layer(e);
     lv_area_t a;
     lv_obj_get_coords(o, &a);
+    if (step == t.echo_step) {
+        int h = (lv_area_get_height(&a) - 6) / 2;
+        lv_color_t colour = lv_color_hex(step == t.lit ? INK : TEXT);
+        uint32_t scale = wave_length(&t.echo[0], NULL);
+        for (int i = 0; i < 2; i++) row(layer, &t.echo[i], scale, colour, &a, a.y1 + i * (h + 6), h);
+        return;
+    }
     if (step != t.lit) {
+        if (!taught(step)) return;   // the light moved and the screen has not been drawn again yet
         const Signal *s = &taught(step)->signal[0];
         row(layer, s, wave_length(s, NULL), lv_color_hex(MUTED), &a, a.y1, lv_area_get_height(&a));
         return;
@@ -581,6 +631,14 @@ static void draw_wave(lv_event_t *e)
     uint32_t scale = shown ? wave_length(&t.learner.heard[0], NULL) : 0;
     for (int i = 0; i < shown; i++) row(layer, &t.learner.heard[i], scale, ink, &a, a.y1 + i * (h + 6), h);
     if (shown < 2 && listening()) row(layer, NULL, 0, ink, &a, a.y1 + shown * (h + 6), h);
+}
+
+// Two rows high for the lit button and for two matching presses, else a small quiet line.
+static void place_wave(lv_obj_t *wave, const Placed *p, bool big)
+{
+    bool tall = p->h > 120;
+    lv_obj_set_pos(wave, 12, p->h - (big ? tall ? 46 : 38 : 30));
+    lv_obj_set_size(wave, p->w - 24, big ? tall ? 34 : 28 : 12);
 }
 
 static void slot_button(int step)
@@ -599,8 +657,9 @@ static void slot_button(int step)
     lv_obj_set_state_trickle(front, true);   // so that icons turn dark with their button
     face(front, t.walk[step].slot);
     if (!is_lit && !known) return;
-    int y = p->h - (is_lit ? p->h > 120 ? 46 : 38 : 30);
-    lv_obj_t *wave = box(o, 12, y, p->w - 24, is_lit ? p->h > 120 ? 34 : 28 : 12);
+    lv_obj_t *wave = box(o, 0, 0, 0, 0);
+    place_wave(wave, p, is_lit || step == t.echo_step);
+    if (step == t.echo_step) t.echo_wave = wave;
     lv_obj_add_event_cb(wave, draw_wave, LV_EVENT_DRAW_MAIN_END, (void *)(intptr_t)step);
     if (is_lit) t.wave = wave;
 }
@@ -610,6 +669,7 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
     *colour = TEXT;
     if (screen_busy() == JOB_SAVE) return "Saving...";
     if (t.lit < 0) return "All done";
+    if (t.phase == HOLD) return "Learned";
     if (!listening()) {
         *colour = MUTED;
         return "One moment...";
@@ -698,7 +758,7 @@ static void choose_screen(void)
 
 void teach_build(void)
 {
-    t.prompt = t.wave = NULL;
+    t.prompt = t.wave = t.echo_wave = NULL;
     char name[48];
     if (t.phase >= AIM) snprintf(name, sizeof name, "Test %s", t.walk[t.lit].slot->label);
     switch (t.phase) {
@@ -709,7 +769,8 @@ void teach_build(void)
         words("16 remotes is the limit", &kui_font_name, TEXT, 251, 160, 420);
         word_button(W_OK, LOOK_BLUE, "OK", 101, 230, 300, 110);
         break;
-    case WALK: walk_screen(); break;
+    case WALK:
+    case HOLD: walk_screen(); break;
     case SAVE_FAILED:
     case NO_IR:
         screen_arrow(W_DONE);

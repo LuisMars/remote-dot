@@ -1768,6 +1768,7 @@ static void test_same_as(void)
     press(4, false);
     r = last.remote;
     saved(true);
+    run(500);   // the two presses stay up a moment first
     tap_text("Not now");
     press(4, false);
     assert(says("Press it again"));
@@ -1786,6 +1787,169 @@ static void test_same_as(void)
     cancelled();
     press(1, true);
     assert(last.kind == JOB_SAVE && again->count == 2);
+}
+
+// How many pixel rows of a button's wave have the colour: a row of pulses is about 11 of them.
+static int ink_rows(const char *id, uint32_t colour)
+{
+    Spot s;
+    bool there = teach_spot(TV, id, &s);
+    assert(there);
+    lv_area_t a;
+    lv_obj_get_coords(s.obj, &a);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(NULL);
+    int rows = 0;
+    for (int y = a.y1 + 64; y <= a.y2; y++) {
+        int hits = 0;
+        for (int x = a.x1 + 12; x <= a.x2 - 12; x++) hits += (pixels[y][x] & 0xFFFFFF) == colour;
+        rows += hits > 8;
+    }
+    return rows;
+}
+
+// The press that matches is drawn under the first, and stays a moment however quick the save is.
+static void test_match_shown(void)
+{
+    second_button();
+    press(7, false);
+    assert(ink_rows("power", INK) < 16);   // one row of pulses and the flat line
+    press(7, false);
+    assert(last.kind == JOB_SAVE && ink_rows("power", INK) >= 20);
+    saved(true);
+    LIT(TV, "input");
+    assert(last.kind == JOB_LISTEN && out);   // the next one does not wait
+    assert(ink_rows("power", TEXT) >= 20);
+    shot("teach_matched");
+    run(500);
+    assert(!ink_rows("power", TEXT) && ink_rows("power", MUTED) >= 8);
+
+    // the first button's test waits for it too
+    add("TV", 0, NULL);
+    tap_taught(TV, "power");
+    cancelled();
+    press(7, false);
+    press(7, false);
+    saved(true);
+    assert(!says("Aim the top edge") && says("Learned") && !out && ink_rows("power", INK) >= 20);
+    run(500);
+    assert(says("Aim the top edge"));
+}
+
+static void test_redraw_before_rebuild(void)
+{
+    add("TV", 0, NULL);
+    ui_key(K_RIGHT, true);   // the light has moved, the screen not yet
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(NULL);
+    ui_key(K_RIGHT, false);
+    run(20);
+    LIT(TV, "power");
+}
+
+static void test_lights_and_waits(void)
+{
+    // Done turns off the light of a listen
+    add("TV", 0, NULL);
+    go_home();
+    assert(feels[FEEL_IDLE] == 1);
+
+    // the tune plays out before the light of a new listen
+    add("Lights", 0, NULL);
+    for (int i = 0; i < LAYOUTS[LIGHTS].count; i++) {
+        press((uint8_t)(i + 1), true);
+        saved(true);
+        if (!i) tap_text("Not now");
+    }
+    int waiting = feels[FEEL_WAITING];
+    tap_taught(LIGHTS, "off");
+    run(900);
+    assert(feels[FEEL_WAITING] == waiting && out);
+    run(400);
+    assert(feels[FEEL_WAITING] == waiting + 1);
+
+    // a failed send just before does not turn off the light of a listen
+    Remote *two[] = {make(TV, "TV", "power"), make(FAN, "Bedroom", "")};
+    boot(FINE, 2, two);
+    tap_text("TV");
+    key(K_ACTION);
+    answer(false);
+    touch(300, 200, true);
+    touch(250, 200, true);
+    touch(200, 200, true);
+    touch(200, 200, false);
+    tap_text("Learn buttons");
+    memset(feels, 0, sizeof feels);
+    run(3000);
+    assert(!feels[FEEL_IDLE]);
+
+    // a clock that has run for weeks
+    lv_tick_inc(1u << 31);
+    add("TV", 0, NULL);
+    assert(feels[FEEL_WAITING] == 1);
+}
+
+static void test_sends_kept(void)
+{
+    // three times that cannot be sent is not asked about
+    add("TV", 0, NULL);
+    press(1, true);
+    Remote *r = last.remote;
+    saved(true);
+    tap_text("Send test");
+    sent();
+    tap_text("No");
+    answer(false);
+    assert(says("Not sent") && says("Send test") && !says("Did it react") && r->sends == 3);
+    tap_text("Not now");
+    assert(r->sends == 1 && says("Press Power"));
+
+    // a remote that already sends three times keeps doing so
+    Remote *slow = make(FAN, "Slow", "");
+    slow->sends = 3;
+    boot(FINE, 1, &slow);
+    tap_text("Slow");
+    tap_text("Learn buttons");
+    press(1, true);
+    saved(true);
+    tap_text("Send test");
+    assert(last.sends == 3);
+    sent();
+    tap_text("No");
+    assert(!out && slow->sends == 3 && says("Learn it again"));
+    go_home();
+    assert(slow->sends == 3);
+    slow = make(FAN, "Slow", "");
+    slow->sends = 3;
+    boot(FINE, 1, &slow);
+    tap_text("Slow");
+    tap_text("Learn buttons");
+    press(1, true);
+    saved(true);
+    tap_text("Not now");
+    assert(slow->sends == 3);
+}
+
+static void test_kept_and_named(void)
+{
+    // a button taught again and not saved is what it was
+    Remote *r = second_button();
+    press(1, true);
+    saved(true);
+    const uint16_t was = remote_button(r, "power")->signal[0].us[35];
+    tap_taught(TV, "power");
+    cancelled();
+    press(2, true);
+    assert(remote_button(r, "power")->signal[0].us[35] != was);
+    saved(false);
+    go_home();
+    assert(r->count == 2 && remote_button(r, "power")->signal[0].us[35] == was);
+
+    // the first free name
+    Remote *second = make(TV, "TV 2", NULL);
+    add("TV", 1, &second);
+    press(1, true);
+    assert(!strcmp(last.remote->name, "TV"));
 }
 
 static void test_names_and_limit(void)
@@ -1853,6 +2017,11 @@ int main(int argc, char **argv)
     test_held_through_skip();
     test_next_button_at_once();
     test_same_as();
+    test_match_shown();
+    test_redraw_before_rebuild();
+    test_lights_and_waits();
+    test_sends_kept();
+    test_kept_and_named();
 
     puts("UI tests passed");
     lv_deinit();
