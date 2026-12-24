@@ -48,7 +48,7 @@ root.title("Remote Dot   /   Simulator")
 root.resizable(False, False)
 root.configure(bg="black")
 screen = tk.Label(root, bg="black", borderwidth=0, highlightthickness=0)
-screen.pack(padx=18, pady=(16, 8))
+screen.grid(row=0, column=0, padx=(18, 8), pady=16)
 screen.bind("<ButtonPress-1>", lambda e: device.touch(e.x, e.y, 1))
 screen.bind("<B1-Motion>", lambda e: device.touch(e.x, e.y, 1))
 screen.bind("<ButtonRelease-1>", lambda e: device.touch(e.x, e.y, 0))
@@ -87,8 +87,9 @@ def key_down(event):
 root.bind("<KeyPress>", key_down)
 root.bind("<KeyRelease>", lambda e: release(e.keysym) if e.keysym in keys else None)
 root.bind("<Escape>", lambda e: root.destroy())
-controls = tk.Canvas(root, width=W, height=152, bg="black", highlightthickness=0)
-controls.pack()
+# Held sideways, every physical control is to the right of the screen.
+controls = tk.Canvas(root, width=200, height=H, bg="black", highlightthickness=0)
+controls.grid(row=0, column=1, padx=(0, 18))
 
 
 def button(x, y, label, key, color="#242b32", radius=23):
@@ -98,14 +99,14 @@ def button(x, y, label, key, color="#242b32", radius=23):
     controls.tag_bind(key, "<ButtonRelease-1>", lambda event: release(key))
 
 
-button(110, 30, "↑", "Up")
-button(110, 120, "↓", "Down")
-button(65, 75, "←", "Left")
-button(155, 75, "→", "Right")
-button(W - 90, 42, "A", "Return", "#1466d7", 30)
-button(W - 133, 106, "B", "BackSpace", "#bc3933", 30)
+button(58, 90, "A", "Return", "#1466d7", 30)
+button(142, 90, "B", "BackSpace", "#bc3933", 30)
+button(100, 190, "↑", "Up")
+button(100, 280, "↓", "Down")
+button(55, 235, "←", "Left")
+button(145, 235, "→", "Right")
 tk.Label(root, text="Arrows, Space (blue) and Backspace (red). 1, 2, 3 are remote presses while listening.",
-         bg="black", fg="#adb9c2", font=("sans", 10)).pack(pady=(8, 20))
+         bg="black", fg="#adb9c2", font=("sans", 10)).grid(row=1, column=0, columnspan=2, pady=(0, 16))
 last = time.monotonic()
 
 
