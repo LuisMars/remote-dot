@@ -56,6 +56,7 @@ static struct {
     struct {   // the signal being sent, and whether it is to be sent again
         Remote *remote;
         const Signal *signal;
+        int sends;
         bool held, again, sent;
         Key key;   // K_NONE: held by the finger
         uint32_t at;
@@ -120,7 +121,7 @@ void ui_skin(int index)
 static void send_now(void)
 {
     ui.send.again = false;
-    start((Job){.kind = JOB_SEND, .remote = ui.send.remote, .signal = ui.send.signal, .sends = ui.send.remote->sends});
+    start((Job){.kind = JOB_SEND, .remote = ui.send.remote, .signal = ui.send.signal, .sends = ui.send.sends});
 }
 
 // One press: the same signal for as long as it is held.
@@ -131,6 +132,7 @@ static void send_press(const Item *item, Key key, bool held, uint32_t at)
     if (current() == ui.flip.remote && !strcmp(b->id, "mute")) ui.flip.remote = NULL;
     ui.send.remote = current();
     ui.send.signal = button_next(b);
+    ui.send.sends = button_sends(current(), b);
     ui.send.held = held && item->repeats;
     ui.send.sent = false;
     ui.send.key = key;
@@ -408,6 +410,7 @@ static void grid_page(const Remote *r)
         if (strncmp(id, "x:", 2)) continue;
         lv_obj_t *o = button(column, DO_SEND, i, LOOK_KEY, shown % 2 * (width + 8), top + shown / 2 * (high + 8),
                              width, high);
+        ui.items[ui.count - 1].repeats = r->buttons[i].repeats;
         choosable(o);
         named_face(o, id, id + 2, width);
         shown++;
@@ -900,7 +903,7 @@ static void remote_key(Key key)
         if (key == K_BACK) {
             if (!main_pages(r)) open_home();
             else ui.page = 0, ui.dirty = true, feel(FEEL_PRESS);
-        } else if (key == K_ACTION) act(&ui.items[first + ui.cell], key, false, lv_tick_get());
+        } else if (key == K_ACTION) act(&ui.items[first + ui.cell], key, true, lv_tick_get());
         else {   // two to a row
             int next = ui.cell + (key == K_LEFT ? -1 : key == K_RIGHT ? 1 : key == K_UP ? -2 : 2);
             if (next >= 0 && next < count) select_item(first + ui.cell, first + next), ui.cell = next;
@@ -989,6 +992,7 @@ static void send_mute(Remote *r, int at)
 {
     ui.send.remote = r;
     ui.send.signal = button_next(&r->buttons[at]);
+    ui.send.sends = button_sends(r, &r->buttons[at]);
     ui.send.held = ui.send.sent = false;
     ui.send.key = K_NONE;
     ui.send.at = lv_tick_get();

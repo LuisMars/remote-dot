@@ -386,7 +386,8 @@ static void save(void) { screen_submit((Job){.kind = JOB_SAVE, .remote = t.remot
 static void send(void)
 {
     t.failed = false;
-    screen_submit((Job){.kind = JOB_SEND, .remote = t.remote, .signal = t.sent, .sends = t.remote->sends});
+    int sends = button_sends(t.remote, taught(t.lit));
+    screen_submit((Job){.kind = JOB_SEND, .remote = t.remote, .signal = t.sent, .sends = sends});
     screen_changed();
 }
 

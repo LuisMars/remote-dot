@@ -4308,6 +4308,62 @@ static void test_tag_duplicates(void)
     }
 }
 
+// ---- Buttons from other remotes ----
+
+// A copied button goes out as the remote it came from sends, and repeats as it did there.
+static void test_copied_send(void)
+{
+    Remote *amp = make(SOUNDBAR, "Soundbar", "vol_up mute");
+    amp->sends = 3;
+    Remote *r = make(TV, "TV", "power");
+    bool ok = remote_copy(r, "vol_up", amp, 0) && remote_copy(r, "mute", amp, 1) &&
+              remote_copy(r, "x:Volume up", amp, 0) && remote_copy(r, "x:Mute", amp, 1);
+    assert(ok);
+    r->flip_mute = true;
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    jobs = 0;
+    tap_slot(r, 0, "vol_up");
+    assert(last.kind == JOB_SEND && last.sends == 3);
+    sent();
+    tap_slot(r, 0, "power");
+    assert(last.sends == 1);
+    sent();
+    key(K_UP);   // the D-pad sends the copy too
+    assert(last.sends == 3 && last.signal == &remote_button(r, "vol_up")->signal[0]);
+    sent();
+    turn_over(MOTION_FACE_DOWN);
+    assert(last.sends == 3);
+    sent();
+    turn_over(MOTION_FACE_UP);
+    assert(last.sends == 3);
+    sent();
+
+    // among the named ones: held, the volume goes on and the mute does not; blue holds too
+    tap_text("More");
+    for (int by_key = 0; by_key < 2; by_key++)
+        for (int i = 0; i < 2; i++) {
+            const char *name = i ? "Mute" : "Volume up";
+            jobs = 0;
+            lv_obj_t *o = lv_obj_get_parent(find_label(lv_screen_active(), name));
+            lv_area_t a;
+            lv_obj_get_coords(o, &a);
+            if (by_key) {
+                if (i != (int)is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Mute")), skin->blue))
+                    key(i ? K_RIGHT : K_LEFT);
+                ui_key(K_ACTION, true);
+            } else touch((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, true);
+            run(200);
+            for (int n = 0; n < 3 && out; n++) answer(true), run(200);
+            assert(jobs == (i ? by_key : 4));   // a finger sends a button that does not repeat when it lifts
+            assert(last.sends == 3);
+            if (by_key) ui_key(K_ACTION, false);
+            else touch((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, false);
+            if (out) answer(true);
+            assert(jobs == (i ? 1 : 4));
+        }
+}
+
 // ---- Saving the screen: what the UI says about itself ----
 
 static void test_working(void)
@@ -4453,6 +4509,7 @@ int main(int argc, char **argv)
     test_tag_over_changes();
     test_tag_from_skins();
     test_tag_duplicates();
+    test_copied_send();
 
     puts("UI tests passed");
     lv_deinit();
