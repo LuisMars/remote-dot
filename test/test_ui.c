@@ -18,6 +18,7 @@ static int jobs, listen_cancels, feels[FEEL_IDLE + 1];
 static const char *dir;
 static bool out;   // a job is waiting for its answer
 static Library *library;
+static bool radio = true;   // the link to the infrared hardware
 
 static Remote *half_restored;
 
@@ -34,6 +35,7 @@ void submit(Job job)
     }
 }
 void cancel_listen(void) { listen_cancels++; }
+bool ir_ready(void) { return radio; }
 void feel(Feel what) { feels[what]++; }
 
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data)
@@ -1952,6 +1954,96 @@ static void test_kept_and_named(void)
     assert(!strcmp(last.remote->name, "TV"));
 }
 
+// The TV remote: a press is three copies of 51 durations.
+static Signal tv(uint32_t code)
+{
+    Signal s = {0};
+    for (int copy = 0; copy < 3; copy++) {
+        if (copy) s.us[s.n++] = 9000;
+        s.us[s.n++] = copy ? 3904 : 4011;
+        s.us[s.n++] = copy ? 4106 : 4128;
+        for (int i = 0; i < 24; i++) {
+            s.us[s.n++] = 500;
+            s.us[s.n++] = code >> i & 1 ? 1500 : 500;
+        }
+        s.us[s.n++] = 500;
+    }
+    assert(s.n == 155);
+    return s;
+}
+
+// The last n durations of it, as when the receiver is armed partway through.
+static Answer part_of(Signal s, int n, bool clipped)
+{
+    Answer a = {.kind = JOB_LISTEN, .ok = true, .n = (uint32_t)n, .at_ms = lv_tick_get()};
+    memcpy(a.us, s.us + s.n - n, (size_t)n * sizeof a.us[0]);
+    if (clipped) a.us[0] /= 3;
+    return a;
+}
+
+static void arrives(Answer a)
+{
+    assert(last.kind == JOB_LISTEN && out);
+    a.at_ms = lv_tick_get();
+    reply(a);
+}
+
+static void test_cut_repeats(void)
+{
+    static const int saves[] = {0, 400, 1500}, tails[] = {103, 51, 25, 3};
+    for (int i = 0; i < 3; i++)
+        for (int clipped = 0; clipped < 2; clipped++) {
+            Remote *r = second_button();
+            arrives(part_of(tv(0x123456), 155, false));
+            run((uint32_t)saves[i]);
+            saved(true);
+            for (int k = 0; k < 4; k++) {
+                arrives(part_of(tv(0x123456), tails[k], clipped));
+                assert(r->count == 2 && last.kind == JOB_LISTEN && out && says("Press Input"));
+                run(200);
+            }
+            // a different button, though only one bit of its code differs
+            run(100);
+            arrives(part_of(tv(0x123457), 155, false));
+            assert(last.kind == JOB_SAVE && r->count == 3);
+        }
+
+    // what was taught from a cut capture is held when the whole one follows
+    Remote *r = second_button();
+    arrives(part_of(tv(0x123456), 103, false));
+    saved(true);
+    arrives(part_of(tv(0x123456), 155, false));
+    assert(r->count == 2 && says("Press Input"));
+}
+
+static void test_skip_as_a_frame_arrives(void)
+{
+    Remote *r = second_button();
+    tap_text("Skip");
+    Answer late = part_of(tv(0x123456), 155, false);
+    late.ok = false;
+    late.cancelled = true;
+    reply(late);
+    for (int i = 0; i < 4; i++) {
+        run(200);
+        arrives(part_of(tv(0x123456), 155, false));
+        assert(r->count == 1 && last.kind == JOB_LISTEN && says("Press Input"));
+    }
+}
+
+static void test_getting_ready(void)
+{
+    radio = false;
+    add("TV", 0, NULL);
+    assert(says("Getting ready...") && !says("Press") && !feels[FEEL_WAITING]);
+    shot("teach_getting_ready");
+    run(2000);
+    assert(says("Getting ready...") && !feels[FEEL_WAITING]);
+    radio = true;
+    run(20);
+    assert(says("Press Volume up") && feels[FEEL_WAITING] == 1);
+}
+
 static void test_names_and_limit(void)
 {
     Remote *two[] = {make(TV, "TV", NULL), make(FAN, "Fan", NULL)};
@@ -2022,6 +2114,9 @@ int main(int argc, char **argv)
     test_lights_and_waits();
     test_sends_kept();
     test_kept_and_named();
+    test_cut_repeats();
+    test_skip_as_a_frame_arrives();
+    test_getting_ready();
 
     puts("UI tests passed");
     lv_deinit();

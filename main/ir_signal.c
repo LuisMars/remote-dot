@@ -48,6 +48,14 @@ bool signal_match(const Signal *a, const Signal *b)
     return a->n == b->n && all_near(a->us, b->us, a->n);
 }
 
+bool signal_is_tail(const Signal *part, const Signal *whole)
+{
+    int from = whole->n - part->n;
+    if (part->n < 3 || from <= 0 || from % 2) return false;   // it begins on a later mark
+    return (part->us[0] < whole->us[from] || near(part->us[0], whole->us[from])) &&
+           all_near(part->us + 1, whole->us + from + 1, part->n - 1);
+}
+
 // Two or more copies of one code, split at long spaces.
 static bool repeats(const Signal *s)
 {

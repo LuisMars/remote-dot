@@ -79,6 +79,8 @@ void submit(Job next)
     fflush(stdout);
 }
 
+bool ir_ready(void) { return true; }
+
 void cancel_listen(void)
 {
     if (!listening) return;

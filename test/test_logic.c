@@ -82,6 +82,16 @@ static void test_signals(void)
     assert(signal_match(&(Signal){1,{2000}}, &(Signal){1,{2500}}));
     assert(signal_match(&(Signal){1,{2500}}, &(Signal){1,{2000}}));
     assert(!signal_match(&(Signal){1,{2000}}, &(Signal){1,{2700}}));
+    // a capture that began partway: the end of the whole, its first duration maybe clipped
+    const Signal whole = {7, {4000, 4000, 500, 1500, 500, 500, 600}};
+    assert(signal_is_tail(&(Signal){5, {500, 1500, 500, 500, 600}}, &whole));
+    assert(signal_is_tail(&(Signal){5, {90, 1500, 500, 500, 600}}, &whole));
+    assert(signal_is_tail(&(Signal){3, {500, 500, 600}}, &whole));
+    assert(!signal_is_tail(&(Signal){5, {900, 1500, 500, 500, 600}}, &whole));   // longer is not clipped
+    assert(!signal_is_tail(&(Signal){5, {500, 500, 500, 500, 600}}, &whole));
+    assert(!signal_is_tail(&(Signal){4, {1500, 500, 500, 600}}, &whole));        // begins on a space
+    assert(!signal_is_tail(&(Signal){1, {600}}, &whole));
+    assert(!signal_is_tail(&whole, &whole));
     // below 600 us the 150 us floor applies
     assert(signal_match(&(Signal){1,{300}}, &(Signal){1,{450}}));
     assert(!signal_match(&(Signal){1,{300}}, &(Signal){1,{451}}));

@@ -5,6 +5,7 @@
 #include "kode_log.h"
 #include "kode_sys.h"
 #include "kscreen.h"
+#include "kdrv_radio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include <stdatomic.h>
@@ -17,6 +18,8 @@ KODE_APP_MANIFEST("Remote Dot", "tools");
 #define TAG "remote"
 
 #define WINDOW_MS   1000     // a cancel is noticed between two of these; a receive cannot be ended early
+#define LINK_MS     15000    // how long the link to the infrared hardware may take to come up
+#define KICK_MS     100
 #define CARRIER_HZ  38000
 #define SEND_GAP_MS 25       // silence between copies
 #define REPEAT_MS   110      // the least time from one send to the next, so that holds are paced
@@ -37,6 +40,9 @@ void submit(Job job)
 }
 
 void cancel_listen(void) { atomic_store(&cancelled, true); }
+
+// Infrared is behind the link to the C5. Until it is up, reads are empty just as a quiet window is.
+bool ir_ready(void) { return kdrv_radio_link_up(); }
 
 // ---- feedback, all in the Active Object ----
 
@@ -69,8 +75,10 @@ static const Cue CUES[] = {
 static struct {
     const uint16_t *note;   // the next one to play, or NULL
     uint32_t note_at, led_at, led_ms;
-    bool fade;
+    bool fade, off_due;   // off_due: the LED would not go out yet
 } cue;
+
+static void led_off(void) { cue.off_due = kode_sys_led_set_rgb(0, 0, 0) != KODE_OK; }
 
 // Every tick: the next note when it is due, and the end (or fade) of a flash.
 static void cue_step(void)
@@ -80,11 +88,12 @@ static void cue_step(void)
         kode_sys_audio_tone(*cue.note++, NOTE_MS, TONE_AMP);   // refused when the speaker is busy
         cue.note_at = now + NOTE_GAP_MS;
     }
+    if (cue.off_due) led_off();
     if (!cue.led_ms) return;
     uint32_t gone = now - cue.led_at;
     if (gone >= cue.led_ms) {
         cue.led_ms = 0;
-        kode_sys_led_set_rgb(0, 0, 0);
+        led_off();
     } else if (cue.fade) {
         uint32_t left = cue.led_ms - gone;
         const Cue *c = &CUES[FEEL_DONE];
@@ -96,12 +105,13 @@ void feel(Feel what)
 {
     if (what == FEEL_IDLE) {
         cue.led_ms = 0;
-        kode_sys_led_set_rgb(0, 0, 0);
+        led_off();
         return;
     }
     const Cue *c = &CUES[what];
     if (c->n) kode_sys_haptic_play_pattern(c->seg, c->n, c->gain);   // refused when the motor is busy
     if (what == FEEL_PRESS) return;   // a tick only: the LED and its timer stay as they are
+    cue.off_due = false;
     kode_sys_led_set_rgb(c->r, c->g, c->b);
     cue.led_at = lv_tick_get();
     cue.led_ms = c->led_ms;
@@ -173,6 +183,15 @@ static bool send(const Signal *signal, int sends)
 // Windows follow one another at once: a press between two would be lost.
 static void listen(Answer *a)
 {
+    // a read asks for the link and gives up after its own time, so ask until it is there
+    for (uint32_t start = kode_uptime_ms(); !ir_ready(); kode_delay(KICK_MS)) {
+        if (atomic_load(&cancelled)) return;
+        if (kode_uptime_ms() - start >= LINK_MS) {
+            KLOG_E(TAG, "the infrared link did not come up");
+            return;
+        }
+        kode_ir_receive_raw(KICK_MS);
+    }
     while (!atomic_load(&cancelled)) {
         const kode_ir_raw_t *raw = kode_ir_receive_raw(WINDOW_MS);
         if (raw->count) {
@@ -198,7 +217,6 @@ static void work(const Job *job, Answer *a)
     switch (job->kind) {
     case JOB_LOAD:
         a->store = store_load(job->library);
-        kode_ir_receive_raw(100);   // the first one of a boot waits for the radio chip
         break;
     case JOB_LISTEN: listen(a); return;
     case JOB_SEND: a->ok = send(job->signal, job->sends); return;
@@ -318,5 +336,7 @@ void app_main(void)
         if (xQueueReceive(jobs, &job, portMAX_DELAY) != pdTRUE) continue;
         work(&job, &answer);
         xQueueSend(answers, &answer, portMAX_DELAY);
+        // ask for the link early, but after the answer: the remotes show without it
+        if (job.kind == JOB_LOAD) kode_ir_receive_raw(KICK_MS);
     }
 }

@@ -23,7 +23,8 @@ typedef struct { JobKind kind; Library *library; Remote *remote; const Signal *s
 typedef struct { JobKind kind; bool ok, cancelled; StoreResult store; uint32_t n, at_ms; uint16_t us[SIGNAL_MAX]; } Answer;
 
 void submit(Job job);      // one outstanding job; pointers stay valid until its answer
-void cancel_listen(void);  // JOB_LISTEN then answers with cancelled set
+void cancel_listen(void);  // JOB_LISTEN then answers with cancelled set, and with n and us if it had heard
+bool ir_ready(void);       // false until the link to the infrared hardware is up: a listen hears nothing yet
 
 typedef enum { FEEL_PRESS, FEEL_SENT, FEEL_FAILED, FEEL_WAITING, FEEL_HEARD, FEEL_AGAIN, FEEL_LEARNED,
                FEEL_UNCLEAR, FEEL_DONE, FEEL_IDLE } Feel;

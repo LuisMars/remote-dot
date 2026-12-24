@@ -53,6 +53,7 @@ static struct {
     int cue;             // a Feel to play once the screen has changed, or -1
     uint32_t quiet;      // until then, FEEL_WAITING would cut a cue short
     lv_obj_t *prompt, *wave;
+    bool ready;          // ir_ready() as the screen last showed it
 } t;
 
 // ---- feedback ----
@@ -80,7 +81,10 @@ static void dark(void)
 
 static const char *id_of(int step) { return t.walk[step].slot->id; }
 static Button *taught(int step) { return remote_button(t.remote, id_of(step)); }
-static bool listening(void) { return t.phase == WALK && t.lit >= 0 && screen_busy() == JOB_LISTEN && !t.unwanted; }
+static bool listening(void)
+{
+    return t.phase == WALK && t.lit >= 0 && screen_busy() == JOB_LISTEN && !t.unwanted && ir_ready();
+}
 
 static void cancel(void)
 {
@@ -110,6 +114,16 @@ static bool matches(const Signal *s, const Signal *any, int count)
 {
     for (int i = 0; i < count; i++)
         if (signal_match(s, &any[i])) return true;
+    return false;
+}
+
+// Whether s is the held button still: all of it, a repeat heard from partway, or all of it after one, when
+// what was held had itself been cut.
+static bool still_held(const Signal *s)
+{
+    for (int i = 0; i < t.held_n; i++)
+        if (signal_match(s, &t.held[i]) || signal_is_tail(s, &t.held[i]) || signal_is_tail(&t.held[i], s))
+            return true;
     return false;
 }
 
@@ -343,10 +357,11 @@ static void heard(const Answer *a)
 {
     static Signal s;
     bool wanted = t.phase == WALK && t.lit >= 0 && !t.unwanted && !a->cancelled;
-    bool frame = a->ok && a->n < SIGNAL_MAX && signal_set(&s, a->us, a->n) && s.n >= FRAME_MIN;
+    // a cancelled listen may bring what it had heard, which counts only as held
+    bool frame = (a->ok || a->cancelled) && a->n < SIGNAL_MAX && signal_set(&s, a->us, a->n) && s.n >= FRAME_MIN;
     t.unwanted = false;
     if (!wanted) {
-        if (frame && !matches(&s, t.held, t.held_n)) hold(&s, 1);   // heard too late to be used
+        if (frame && !still_held(&s)) hold(&s, 1);   // heard too late to be used
         go_on();
         return;
     }
@@ -357,7 +372,7 @@ static void heard(const Answer *a)
         return;
     }
     if (frame) {
-        if (matches(&s, t.held, t.held_n)) {
+        if (still_held(&s)) {
             if (lv_tick_elaps(t.since) < RELEASE_MS) {
                 go_on();
                 return;
@@ -444,7 +459,9 @@ static void end_echo(void)
 void teach_tick(void)
 {
     end_echo();
-    if (listen()) refresh();   // the screen first, then the light
+    bool news = listen();
+    if (ir_ready() != t.ready) t.ready = !t.ready, news = true;
+    if (news) refresh();   // the screen first, then the light
     if (listening() && t.lamp != FEEL_WAITING && t.lamp != FEEL_AGAIN && passed(t.quiet))
         say(FEEL_WAITING);
     if (t.cue >= 0) feel((Feel)t.cue);
@@ -672,7 +689,7 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
     if (t.phase == HOLD) return "Learned";
     if (!listening()) {
         *colour = MUTED;
-        return "One moment...";
+        return ir_ready() ? "One moment..." : "Getting ready...";
     }
     if (t.same) {
         *colour = YELLOW;

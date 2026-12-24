@@ -11,6 +11,9 @@ typedef struct { uint16_t n; uint16_t us[SIGNAL_MAX]; } Signal;   // mark first,
 bool signal_set(Signal *out, const uint16_t *us, uint32_t n);     // drops a trailing space; false if n is 0 or > 512
 uint32_t signal_length_us(const Signal *s);
 bool signal_match(const Signal *a, const Signal *b);
+// True when part is what a receiver armed partway through whole would hear: its end, from a later mark on,
+// the first duration maybe clipped.
+bool signal_is_tail(const Signal *part, const Signal *whole);
 // True when one capture proves itself: it repeats the same code, or it is a valid NEC frame.
 bool signal_self_checked(const Signal *s);
 

@@ -10,6 +10,7 @@ CONFIG_KODEOS_SCREENSHOT=y
 # The D-pad turns with the picture.
 CONFIG_KSCREEN_ROTATE_PAD=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# The main task is the worker: it formats, parses and writes remotes, and reads signals.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_FONT_MONTSERRAT_32=y
