@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The UI's side of the app: it runs in one Active Object and never blocks.
+// Everything slow is a Job for a worker task.
+#pragma once
+
+#include "store.h"
+
+// The logical canvas. The Dot is used turned on its side, so its IR window points away from the user.
+#define SCREEN_W 502
+#define SCREEN_H 410
+#define CORNER   114   // radius of the glass corners
+
+typedef enum { JOB_LOAD, JOB_LISTEN, JOB_SEND, JOB_SAVE, JOB_SYNC, JOB_RESTORE, JOB_DELETE } JobKind;
+typedef struct { JobKind kind; Library *library; Remote *remote; const Signal *signal; int sends; } Job;
+typedef struct { JobKind kind; bool ok, cancelled; StoreResult store; uint32_t n, at_ms; uint16_t us[SIGNAL_MAX]; } Answer;
+
+void submit(Job job);      // one outstanding job; pointers stay valid until its answer
+void cancel_listen(void);  // JOB_LISTEN then answers with cancelled set
+
+typedef enum { FEEL_PRESS, FEEL_SENT, FEEL_FAILED, FEEL_WAITING, FEEL_HEARD, FEEL_AGAIN, FEEL_LEARNED,
+               FEEL_UNCLEAR, FEEL_DONE, FEEL_IDLE } Feel;
+void feel(Feel what);      // the spec's feedback table; never blocks. FEEL_IDLE turns the LED off
+
+void ui_start(void);
+void ui_tick(void);
+void ui_key(Key key, bool pressed);
+void ui_answer(const Answer *answer);

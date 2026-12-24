@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# kscreen brings LVGL and the UI kit, kui, with it.
+dependencies:
+  kodediy/kode:
+    git: https://github.com/kodediy/kode-sdk.git
+    path: components/kode
+    version: v0.1.5
+  kodediy/kscreen:
+    git: https://github.com/kodediy/kode-sdk.git
+    path: components/kscreen
+    version: v0.1.5

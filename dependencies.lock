@@ -1,0 +1,478 @@
+dependencies:
+  espressif/cjson:
+    component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.7.19~2
+  espressif/cmake_utilities:
+    component_hash: 351350613ceafba240b761b4ea991e0f231ac7a9f59a9ee901f751bddc0bb18f
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.1'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 0.5.3
+  espressif/eppp_link:
+    component_hash: 37eec7e7e8316f530a9e5a5531339bf2c297540f57b1c1135158579434db45e1
+    dependencies:
+    - name: espressif/esp_serial_slave_link
+      registry_url: https://components.espressif.com
+      require: private
+      version: ^1.1.0
+    - name: idf
+      require: private
+      version: '>=5.2'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.1.7
+  espressif/esp_codec_dev:
+    component_hash: 896c67360ae1f8dedaf8a53dfe48c015317fa455f061a5165307892296990028
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.5.10
+  espressif/esp_hosted:
+    component_hash: 59c68fc3a8f25388b9a239ddec5f7bc81e6310d51108db1688e129e791450c31
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.12.9
+  espressif/esp_lcd_co5300:
+    component_hash: 1a5cbaa0069c3c72c238e5a1eb32ec9dd390ec1c7c46b24bf44b9037f2fe6c56
+    dependencies:
+    - name: espressif/cmake_utilities
+      registry_url: https://components.espressif.com
+      require: private
+      version: 0.*
+    - name: idf
+      require: private
+      version: '>=5.4'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.2.0
+  espressif/esp_serial_slave_link:
+    component_hash: ac1776806de0a6e371c84e87898bb983e19ce62aa7f1e2e5c4a3b0234a575d2c
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.1.2
+  espressif/esp_wifi_remote:
+    component_hash: faa185898a843b9d7d0456e4094a3b5f1491a48ddd57ce0e5179e13ac6243f2c
+    dependencies:
+    - name: espressif/esp_hosted
+      registry_url: https://components.espressif.com
+      require: private
+      rules:
+      - if: target in [esp32h2, esp32p4]
+      version: '>=2.11'
+    - name: espressif/wifi_remote_over_eppp
+      registry_url: https://components.espressif.com
+      require: private
+      version: '>=0.1'
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.6.5
+  espressif/mqtt:
+    component_hash: fb18bc3b65aa8c94693a9811ffc322cca8a65d92d5ec84983d3e385080e3969c
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.1.0
+  espressif/wifi_remote_over_eppp:
+    component_hash: 1fd6968af20f0b19e421f6b519b0a8caf81d689afc3783b564c28559e45f66ef
+    dependencies:
+    - name: espressif/eppp_link
+      registry_url: https://components.espressif.com
+      require: private
+      version: '>=0.1'
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 0.3.3
+  idf:
+    source:
+      type: idf
+    version: 6.1.1
+  kodediy/kaos:
+    component_hash: 3af77a54926f9a781c392c444e4d7905e4d90cbd4dbd31dc86b66c2af05eb26e
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kdefs
+      path: components/kdefs
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/qpc
+      path: components/qpc
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kqp
+      path: components/kqp
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/khal
+      path: components/khal
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kdrv
+      path: components/kdrv
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/klog
+      path: components/klog
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kbsp
+      path: components/kbsp
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/kaos
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/kbsp:
+    component_hash: c22120729bf002be077138fa81a8a845895d5e09c237fa451daff3267c7a05a7
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/kbsp
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/kdefs:
+    component_hash: 602cce988f227c47216e994ffbae2f8e387cafdadca25fcdbcd7db3d8157f7ef
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/kdefs
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/kdrv:
+    component_hash: 33b7f587e9dc31c6485116796a68b2d480c4269ee2c6681a0d1b032e406619c9
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    - name: espressif/esp_lcd_co5300
+      version: ==2.2.0
+    - name: espressif/esp_hosted
+      version: ==2.12.9
+    - name: espressif/esp_wifi_remote
+      version: ==1.6.5
+    - name: espressif/esp_codec_dev
+      version: ==1.5.10
+    - name: espressif/mqtt
+      version: ==1.1.0
+    - name: espressif/esp_cam_sensor
+      require: private
+      rules:
+      - if: $CONFIG{KODE_TEST_DOT} == True
+      version: ==2.6.0
+    - name: espressif/esp_sccb_intf
+      require: private
+      rules:
+      - if: $CONFIG{KODE_TEST_DOT} == True
+      version: ==0.0.9
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kdefs
+      path: components/kdefs
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/klog
+      path: components/klog
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/khal
+      path: components/khal
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kbsp
+      path: components/kbsp
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/kdrv
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/khal:
+    component_hash: e5fb471ca441e78496a35c22e9836454f90c9371a43b8fab3531dc719d453dce
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kdefs
+      path: components/kdefs
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/klog
+      path: components/klog
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kbsp
+      path: components/kbsp
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - name: espressif/esp_tinyusb
+      rules:
+      - if: $CONFIG{KHAL_CONSOLE_DOCK} == True
+      version: ==2.2.0
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/khal
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/klog:
+    component_hash: 3b661086b6a641c117e16a950b5b16becbb7ec59e1f621cc1199489b0a6423d8
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/klog
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/kode:
+    component_hash: 220580742a8ff1ae7db0d3134e7c4a21e0d85dfb4aa0288bffb00e2eb87d02cc
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kode_sys
+      path: components/kode_sys
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kdrv
+      path: components/kdrv
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/khal
+      path: components/khal
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/kode
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/kode_sys:
+    component_hash: e15f99dab9299db62853fa6ce5478eea691924242e3412f525a7b7d180db4282
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kdefs
+      path: components/kdefs
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kaos
+      path: components/kaos
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kqp
+      path: components/kqp
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/klog
+      path: components/klog
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/khal
+      path: components/khal
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kdrv
+      path: components/kdrv
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kbsp
+      path: components/kbsp
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/kode_sys
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/kqp:
+    component_hash: 7e48ba4bbc1f699420d5558e6061ef88c398441a14b7d9fcef56d2ee6a31acab
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kdefs
+      path: components/kdefs
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/qpc
+      path: components/qpc
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/klog
+      path: components/klog
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/khal
+      path: components/khal
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/kqp
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/kscreen:
+    component_hash: a25b532f27d6b5a8192b3b211073db0a835a984449d4a733560a77697f56c44f
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kode_sys
+      path: components/kode_sys
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kui
+      path: components/kui
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kdrv
+      path: components/kdrv
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/khal
+      path: components/khal
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kbsp
+      path: components/kbsp
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/kscreen
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/kui:
+    component_hash: 43d1af77e50fda0d64434171126f1ca7d283b9a9a85499ea77f312c4a51853c9
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    - name: lvgl/lvgl
+      version: 9.6.0~1
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/kbsp
+      path: components/kbsp
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/khal
+      path: components/khal
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - git: https://github.com/kodediy/kode-sdk.git
+      name: kodediy/klog
+      path: components/klog
+      version: 592d9cb814cc6457032984a84e7915cf308dba97
+    - name: espressif/cjson
+      version: ^1.7.19
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/kui
+      type: git
+    targets:
+    - esp32p4
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  kodediy/qpc:
+    component_hash: 0ba7854f6bec961a3bd00b8327597bb92b79374a87332c766e1b1f48c84feb03
+    dependencies:
+    - name: idf
+      version: '>=6.1'
+    source:
+      git: https://github.com/kodediy/kode-sdk.git
+      path: components/qpc
+      type: git
+    version: 592d9cb814cc6457032984a84e7915cf308dba97
+  lvgl/lvgl:
+    component_hash: 7d82410747bbfb319531449749e940f440f8414f041f9eaba13f0d1dd7f58cdd
+    dependencies:
+    - name: espressif/freetype
+      registry_url: https://components.espressif.com
+      require: private
+      rules:
+      - if: idf_version >=5.5 && $CONFIG{LV_USE_FREETYPE} == True
+      version: ^2.14.3
+    - name: espressif/libjpeg-turbo
+      registry_url: https://components.espressif.com
+      require: private
+      rules:
+      - if: idf_version >=5.5 && $CONFIG{LV_USE_LIBJPEG_TURBO} == True
+      version: ^3.1.1
+    - name: espressif/libpng
+      registry_url: https://components.espressif.com
+      require: private
+      rules:
+      - if: idf_version >=5.5 && $CONFIG{LV_USE_LIBPNG} == True
+      version: ^1.6.58
+    - name: espressif/lz4
+      registry_url: https://components.espressif.com
+      require: private
+      rules:
+      - if: idf_version >=5.5 && $CONFIG{LV_USE_LZ4} == True && $CONFIG{LV_USE_LZ4_INTERNAL} == False
+      version: ^1.10.0
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 9.6.0~1
+direct_dependencies:
+- kodediy/kode
+- kodediy/kscreen
+manifest_hash: b4210961ac1576a35c00a2d530d004deb9cab4b29d76c41f62455d64db74606c
+target: esp32p4
+version: 3.0.0

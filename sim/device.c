@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The app on a native LVGL display, with sample remotes and fake IR. No hardware, no files.
+#include "app.h"
+#include "lvgl.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint32_t pixels[SCREEN_H][SCREEN_W];
+static unsigned char rgb[SCREEN_H][SCREEN_W][3];
+static bool changed;
+static lv_indev_t *pointer;
+static lv_indev_data_t sample;
+static Job job;
+static Answer answer;
+static int latency;      // ms until the pending job answers; 0 when nothing is due
+static bool listening;
+
+// An NEC frame for code. A valid one carries the command's inverse, so it proves itself in one press.
+static uint32_t frame(uint16_t *us, uint8_t code, bool valid)
+{
+    uint32_t bits = 0x0000FF00u ^ (uint32_t)code << 16 ^ (uint32_t)(uint8_t)(valid ? ~code : code ^ 0x0F) << 24;
+    uint32_t n = 0;
+    us[n++] = 9000;
+    us[n++] = 4500;
+    for (int i = 0; i < 32; i++) {
+        us[n++] = 560;
+        us[n++] = bits >> i & 1 ? 1690 : 560;
+    }
+    us[n++] = 560;
+    return n;
+}
+
+static void learn(Remote *r, const char *id, uint8_t code)
+{
+    Signal s;
+    uint16_t us[SIGNAL_MAX];
+    uint32_t n = frame(us, code, true);
+    bool ok = signal_set(&s, us, n) && remote_set(r, id, &s, 1);
+    assert(ok);
+}
+
+static void load(Library *lib)
+{
+    static const char *const other[] = {"x:Projector", "x:Screen down", "x:Screen up", "x:HDMI 1", "x:HDMI 2"};
+    for (int k = 0; k < KIND_COUNT; k++) {
+        Remote *r = calloc(1, sizeof *r);
+        assert(r);
+        r->kind = (Kind)k;
+        r->order = (uint32_t)k;
+        r->sends = 1;
+        snprintf(r->file, sizeof r->file, "%08x", k + 1);
+        snprintf(r->name, sizeof r->name, "%s", LAYOUTS[k].name);
+        for (int i = 0; i < LAYOUTS[k].count; i++) learn(r, LAYOUTS[k].slots[i].id, (uint8_t)(k * 32 + i));
+        if (k == OTHER)
+            for (size_t i = 0; i < sizeof other / sizeof other[0]; i++) learn(r, other[i], (uint8_t)(k * 32 + i));
+        lib->items[lib->count++] = r;
+    }
+}
+
+void submit(Job next)
+{
+    assert(!latency && !listening);   // one outstanding job
+    job = next;
+    answer = (Answer){.kind = next.kind, .ok = true, .store = {.ok = true}};
+    if (next.kind == JOB_LISTEN) {
+        listening = true;
+        puts("listen: press 1, 2 or 3");
+    } else latency = 80;
+    if (next.kind == JOB_LOAD) load(next.library);
+    if (next.kind == JOB_SEND) {
+        const char *id = "?";
+        for (int i = 0; i < next.remote->count; i++)
+            for (int j = 0; j < 2; j++)
+                if (&next.remote->buttons[i].signal[j] == next.signal) id = next.remote->buttons[i].id;
+        printf("send %s %s x%d\n", next.remote->name, id, next.sends);
+    }
+    fflush(stdout);
+}
+
+void cancel_listen(void)
+{
+    if (!listening) return;
+    listening = false;
+    answer.ok = false;
+    answer.cancelled = true;
+    latency = 10;
+}
+
+void feel(Feel what)
+{
+    static const char *const names[] = {"press", "sent", "failed", "waiting", "heard", "again", "learned",
+                                        "unclear", "done", "idle"};
+    printf("feel %s\n", names[what]);
+    fflush(stdout);
+}
+
+// Keys 1 to 3 stand for three different signals. The third does not check itself.
+void listen_key(int number)
+{
+    if (!listening || number < 1 || number > 3) return;
+    listening = false;
+    answer.n = frame(answer.us, (uint8_t)(200 + number), number != 3);
+    answer.at_ms = lv_tick_get();
+    latency = 10;
+}
+
+static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data)
+{
+    (void)area, (void)data;
+    for (int y = 0; y < SCREEN_H; y++)
+        for (int x = 0; x < SCREEN_W; x++) {
+            int dx = x < CORNER ? CORNER - x : x >= SCREEN_W - CORNER ? x - (SCREEN_W - CORNER - 1) : 0;
+            int dy = y < CORNER ? CORNER - y : y >= SCREEN_H - CORNER ? y - (SCREEN_H - CORNER - 1) : 0;
+            uint32_t c = dx * dx + dy * dy > CORNER * CORNER ? 0 : pixels[y][x];
+            rgb[y][x][0] = c >> 16 & 255;
+            rgb[y][x][1] = c >> 8 & 255;
+            rgb[y][x][2] = c & 255;
+        }
+    changed = true;
+    lv_display_flush_ready(display);
+}
+
+static void read_touch(lv_indev_t *device, lv_indev_data_t *data)
+{
+    (void)device;
+    *data = sample;
+}
+
+void device_size(int *w, int *h) { *w = SCREEN_W, *h = SCREEN_H; }
+
+void device_start(void)
+{
+    lv_init();
+    lv_display_t *display = lv_display_create(SCREEN_W, SCREEN_H);
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_flush_cb(display, flush);
+    lv_display_set_buffers(display, pixels, NULL, sizeof pixels, LV_DISPLAY_RENDER_MODE_FULL);
+    pointer = lv_indev_create();
+    lv_indev_set_type(pointer, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(pointer, read_touch);
+    lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
+    ui_start();
+}
+
+void touch(int x, int y, int pressed)
+{
+    sample.point = (lv_point_t){x, y};
+    sample.state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    lv_indev_read(pointer);
+}
+
+const void *tick(int ms)
+{
+    lv_tick_inc(ms);
+    if (latency > 0 && (latency -= ms) <= 0) {
+        latency = 0;
+        ui_answer(&answer);
+    }
+    ui_tick();
+    lv_timer_handler();
+    if (!changed) return NULL;
+    changed = false;
+    return rgb;
+}
