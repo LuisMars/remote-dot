@@ -24,6 +24,7 @@ void fake_bad_table(bool on);
 void fake_card_short(bool on);
 void fake_oom(bool on);
 void fake_full(bool on);
+void fake_no_move(bool on);
 void fake_real(const char *path, char *out, size_t cap);
 
 #define feed(X, t) learner_feed(&l, (X).us, (X).n, (t))
@@ -2493,6 +2494,64 @@ static void test_store_faults(void)
     drop(&lib);
 }
 
+// What moving aside must not cost, and what is left when it is all there is.
+static void test_store_aside(void)
+{
+    static Library lib;
+    static char was[16384];
+    size_t len;
+    // a move that fails never ends in an unreadable .txt being deleted: the save, or the restore, fails
+    for (int with_tmp = 0; with_tmp < 2; with_tmp++) {
+        drop(&lib);
+        fresh();
+        assert(store_save(big("Kept")).ok);
+        strcpy(was, long_text(F(A ".txt"), &len));
+        if (with_tmp) put_file(F(A ".tmp"), NEW);
+        fake_bad_table(true);
+        fake_no_move(true);
+        assert(!store_save(sample(A, "Over", 1)).ok);
+        assert(!strcmp(long_text(F(A ".txt"), &len), was));
+        assert(!with_tmp == !has(F(A ".tmp")));
+        assert(!store_restore(&lib).ok && !lib.count);
+        assert(!strcmp(long_text(F(A ".txt"), &len), was));
+        fake_no_move(false);
+        fake_bad_table(false);
+    }
+    // a damaged one, which was read and is no remote, is still replaced
+    drop(&lib);
+    fresh();
+    put_file(F(A ".txt"), CUT);
+    fake_card(false);
+    fake_no_move(true);
+    assert(!store_save(sample(A, "New", 1)).ok);   // nothing can be put in place at all
+    fake_no_move(false);
+    assert(store_save(sample(A, "New", 1)).ok && holds(F(A ".txt"), NEW));
+
+    // only the .old is left: the card's copy is loaded, and said to be that
+    drop(&lib);
+    fresh();
+    put_file(F(A ".old"), NEW);
+    put_file(S(A ".txt"), OLD);
+    StoreResult result = reload(&lib);
+    assert(result.ok && result.from_card && !result.damaged && lib.count == 1 && named(&lib, "Old"));
+    assert(holds(F(A ".old"), NEW));
+    // with no card there is nothing to load and nothing to complain of
+    fake_card(false);
+    result = reload(&lib);
+    assert(result.ok && !result.from_card && !result.damaged && !lib.count);
+    drop(&lib);
+
+    // of a card's two copies the .txt stands in, as it does when the card is read for itself
+    fresh();
+    assert(store_save(big("Big")).ok);
+    put_file(S(A ".txt"), OLD);
+    put_file(S(A ".tmp"), NEW);
+    fake_bad_table(true);
+    result = reload(&lib);
+    assert(result.ok && result.from_card && lib.count == 1 && named(&lib, "Old"));
+    drop(&lib);
+}
+
 // A cue must not clip, start or stop hard, or jump between samples: all of that is heard as a click.
 static void test_chimes(void)
 {
@@ -2514,6 +2573,269 @@ static void test_chimes(void)
     assert(chime_render((const uint16_t[]){0}, out) == 0);
 }
 
+// ---- pairs, and what the Dot's buttons send ----
+
+// A remote of named buttons, one signal each, named by "a|b|c".
+static void named_remote(Remote *r, const char *names)
+{
+    Signal s = nec(1);
+    *r = (Remote){.kind = OTHER, .name = "Mix", .sends = 1};
+    for (const char *p = names; *p;) {
+        char id[LABEL_MAX + 2];
+        int n = (int)strcspn(p, "|");
+        snprintf(id, sizeof id, "x:%.*s", n, p);
+        bool ok = remote_set(r, id, &s, 1);
+        assert(ok);
+        p += n + (p[n] == '|');
+    }
+}
+
+static void pairs_are(const char *names, const char *want)
+{
+    named_remote(&mix, names);
+    char got_pairs[256] = "";
+    for (int i = 0; i < mix.count; i++) {
+        bool up = false;
+        int j = button_pair(&mix, i, &up);
+        char one[12];
+        snprintf(one, sizeof one, "%s%d%s", i ? " " : "", j, j < 0 ? "" : up ? "+" : "-");
+        strcat(got_pairs, one);
+    }
+    if (strcmp(got_pairs, want)) printf("pairs of '%s': '%s', not '%s'\n", names, got_pairs, want);
+    assert(!strcmp(got_pairs, want));
+}
+
+static void test_pairs(void)
+{
+    pairs_are("Volume up|Volume down", "1+ 0-");
+    pairs_are("VOL DOWN|vol Up", "1- 0+");
+    pairs_are("Vol +|vol -", "1+ 0-");
+    pairs_are("CH+|CH-", "1+ 0-");
+    pairs_are("Up volume|Down volume", "1+ 0-");
+    pairs_are("Volume up|Netflix|Volume down", "2+ -1 0-");
+    // a lone half, a third of the same stem, and the arrows, which have no stem
+    pairs_are("Volume up|Power", "-1 -1");
+    pairs_are("Vol up|Vol down|Vol  Up 2", "1+ 0- -1");
+    pairs_are("Up|Down|+|-", "-1 -1 -1 -1");
+    // a word in a word is not a sign, and the two ways of writing do not mix
+    pairs_are("Upstairs|Downstairs|Blu-ray|Blu+ray", "-1 -1 -1 -1");
+    pairs_are("Vol up|Vol -", "-1 -1");
+    // lights
+    pairs_are("Brighter|Dimmer", "1+ 0-");
+    pairs_are("Desk brighter|Desk dimmer", "1+ 0-");
+    // prefixes on both after a clash, and two pairs apart
+    pairs_are("Volume up|Volume down|Soundbar Volume down|Soundbar Volume up", "1+ 0- 3- 2+");
+    pairs_are("TV Volume up 2|TV Volume down 2|TV Volume up", "1+ 0- -1");
+    // a layout's own slots pair as their labels say
+    tv = (Remote){.kind = TV, .name = "TV", .sends = 1};
+    Signal s = nec(1);
+    assert(remote_set(&tv, "vol_up", &s, 1) && remote_set(&tv, "up", &s, 1) && remote_set(&tv, "vol_down", &s, 1) &&
+           remote_set(&tv, "down", &s, 1) && remote_set(&tv, "x:Volume down", &s, 1));
+    bool up;
+    assert(button_pair(&tv, 0, &up) == 2 && up && button_pair(&tv, 1, &up) == -1 && button_pair(&tv, 4, &up) == -1);
+
+    // what they are pairs of
+    static const struct { const char *up, *down, *word; Quantity what; } WHAT[] = {
+        {"Volume up", "Volume down", "Volume", Q_VOLUME},      {"TV Vol +", "TV Vol -", "TV Vol", Q_VOLUME},
+        {"Channel up", "Channel down", "Channel", Q_CHANNEL},  {"CH+", "CH-", "CH", Q_CHANNEL},
+        {"Bass up", "Bass down", "Bass", Q_BASS},              {"Speed up", "Speed down", "Speed", Q_SPEED},
+        {"Brighter", "Dimmer", "", Q_LIGHT},                   {"Screen up", "Screen down", "Screen", Q_OTHER},
+        {"Chime up", "Chime down", "Chime", Q_OTHER}};
+    for (size_t i = 0; i < sizeof WHAT / sizeof WHAT[0]; i++) {
+        char stem[LABEL_MAX];
+        named_remote(&mix, "a");
+        snprintf(mix.buttons[0].id, sizeof mix.buttons[0].id, "x:%s", WHAT[i].up);
+        assert(pair_stem(WHAT[i].up, stem) == WHAT[i].what && !strcmp(stem, WHAT[i].word));
+        assert(pair_stem(WHAT[i].down, stem) == WHAT[i].what);
+    }
+}
+
+static void test_pair_names(void)
+{
+    Signal s = nec(1);
+    bar = (Remote){.kind = SOUNDBAR, .name = "Living room soundbar", .sends = 1};
+    assert(remote_set(&bar, "vol_up", &s, 1) && remote_set(&bar, "vol_down", &s, 1));
+    char a[LABEL_MAX], b[LABEL_MAX];
+    mix = (Remote){.kind = OTHER, .name = "Mix", .sends = 1};
+    copy_pair_names(&mix, &bar, 0, 1, false, a, b);
+    assert(!strcmp(a, "Volume up") && !strcmp(b, "Volume down"));
+    // one of the two names is taken: both take the remote's, cut alike
+    assert(remote_set(&mix, "x:volume down", &s, 1));
+    copy_pair_names(&mix, &bar, 0, 1, false, a, b);
+    assert(!strcmp(a, "Living room Volume up") && !strcmp(b, "Living room Volume down"));
+    // asked for outright, and numbered when that is taken too
+    copy_pair_names(&tv, &bar, 1, 0, true, a, b);
+    assert(!strcmp(a, "Living room Volume down") && !strcmp(b, "Living room Volume up"));
+    assert(remote_set(&mix, "x:Living room Volume up", &s, 1));
+    copy_pair_names(&mix, &bar, 0, 1, false, a, b);
+    assert(!strcmp(a, "Living roo Volume up 2") && !strcmp(b, "Living roo Volume down 2"));
+    // copied one at a time, the second half takes the form of the first
+    named_remote(&mix, "Living room Volume up");
+    named_as(&mix, &bar, 1, "Living room Volume down");
+}
+
+static void keys_are(const Remote *r, const char *want)
+{
+    static const char *const NAMES[] = {"up", "down", "left", "right", "blue", "red"};
+    char chosen[256] = "";
+    for (int k = 0; k < K_NONE; k++) {
+        if (!*r->keys[k]) continue;
+        char one[64];
+        snprintf(one, sizeof one, "%s%s=%s", *chosen ? " " : "", NAMES[k], r->keys[k]);
+        strcat(chosen, one);
+    }
+    if (strcmp(chosen, want)) printf("keys: '%s', not '%s'\n", chosen, want);
+    assert(!strcmp(chosen, want));
+}
+
+static void test_key_choices(void)
+{
+    Signal s = nec(1);
+    tv = (Remote){.kind = TV, .name = "TV", .sends = 1};
+    assert(remote_set(&tv, "up", &s, 1) && remote_set(&tv, "vol_up", &s, 1) && remote_set(&tv, "power", &s, 1) &&
+           remote_set(&tv, "x:Netflix", &s, 1));
+    assert(!strcmp(layout_key(&tv, K_UP), "up"));
+    // the choice comes first, on every kind, and clearing it gives the usual back
+    assert(remote_key(&tv, K_UP, "x:Netflix") && !strcmp(layout_key(&tv, K_UP), "x:Netflix"));
+    assert(remote_key(&tv, K_BACK, "power") && !strcmp(layout_key(&tv, K_BACK), "power"));
+    assert(!remote_key(&tv, K_DOWN, "nope") && !remote_key(&tv, K_NONE, "up") && !layout_key(&tv, K_DOWN));
+    assert(remote_key(&tv, K_UP, "") && !strcmp(layout_key(&tv, K_UP), "up"));
+    assert(remote_key(&tv, K_UP, "x:Netflix"));
+    // renamed it stays, deleted it goes
+    assert(remote_rename(&tv, "x:Netflix", "x:Films"));
+    keys_are(&tv, "up=x:Films red=power");
+    assert(!remote_rename(&tv, "x:Netflix", "x:a") && !remote_rename(&tv, "x:Films", "x:"));
+    assert(remote_remove(&tv, "power"));
+    keys_are(&tv, "up=x:Films");
+    assert(remote_move(&tv, "x:Films", 0) && remote_set(&tv, "x:Films", &s, 1));
+    keys_are(&tv, "up=x:Films");
+
+    named_remote(&mix, "Netflix|Power");
+    assert(remote_key(&mix, K_ACTION, "x:Power") && !strcmp(layout_key(&mix, K_ACTION), "x:Power"));
+
+    // what a new mix starts with: arrows, OK and Back, when ticked
+    named_remote(&mix, "Volume up|Volume down|Up|Down|Left|Right|OK|Back|Channel up|Channel down");
+    mix_keys(&mix);
+    keys_are(&mix, "up=x:Up down=x:Down left=x:Left right=x:Right blue=x:OK red=x:Back");
+    // else the first volume pair on Up and Down, the first channel pair on Left and Right
+    named_remote(&mix, "Power|CH-|TV Vol up|TV Vol down|CH+|Volume up|Volume down");
+    mix_keys(&mix);
+    keys_are(&mix, "up=x:TV Vol up down=x:TV Vol down left=x:CH- right=x:CH+");
+    named_remote(&mix, "Power|Netflix|Volume up|OK");
+    mix_keys(&mix);
+    keys_are(&mix, "blue=x:OK");
+
+    // in the file, only when chosen, after the tags
+    static char text[4096];
+    const char *one = HEAD "tag " TAG4 "\nkey up x:a\nkey red x:b\nbutton x:a\nraw 100 200\nbutton x:b\nraw 100 200\nend\n";
+    assert(text_ok(one));
+    keys_are(&got, "up=x:a red=x:b");
+    assert(remote_format(&got, text, sizeof text) && !strcmp(text, one));
+    for (size_t n = 0; n < strlen(one); n++) assert(!parses(one, n));
+    // a choice of a button that is not there is dropped, not an error
+    assert(text_ok(HEAD "key down x:gone\nkey left x:a\nbutton x:a\nraw 100 200\nend\n"));
+    keys_are(&got, "left=x:a");
+    static const char *const bad[] = {"key up\n", "key up \n", "key top x:a\n", "key up x:a\nkey up x:a\n",
+                                      "key up x:abcdefghijklmnopqrstuvwxy\n", "key up x:a\tb\n"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        snprintf(text, sizeof text, "%s%sbutton x:a\nraw 100 200\nend\n", HEAD, bad[i]);
+        assert(!text_ok(text));
+    }
+    assert(!text_ok(HEAD "button x:a\nraw 100 200\nkey up x:a\nend\n"));
+}
+
+// The grid as text: a row a line, "." for an empty cell, a pair's halves marked + and -.
+static void grid_is(const char *names, const char *want)
+{
+    named_remote(&mix, names);
+    GridCell cell[BUTTONS_MAX + 1];
+    int n = grid_cells(&mix, cell), rows = 0;
+    static char drawn[2048];
+    for (int i = 0; i < n; i++) {
+        if (i) assert(cell[i].row * 2 + cell[i].col > cell[i - 1].row * 2 + cell[i - 1].col);   // in reading order
+        if (cell[i].row + 1 > rows) rows = cell[i].row + 1;
+    }
+    *drawn = 0;
+    for (int row = 0; row < rows; row++)
+        for (int col = 0; col < 2; col++) {
+            const char *name = ".";
+            char one[64], mark[2] = "";
+            for (int i = 0; i < n; i++) {
+                if (cell[i].row != row || cell[i].col != col) continue;
+                name = cell[i].at < 0 ? "add" : mix.buttons[cell[i].at].id + 2;
+                bool up;
+                if (cell[i].at >= 0 && button_pair(&mix, cell[i].at, &up) >= 0) strcpy(mark, up ? "+" : "-");
+            }
+            snprintf(one, sizeof one, "%s%s%s", name, mark, col ? "\n" : " ");
+            strcat(drawn, one);
+        }
+    if (strcmp(drawn, want)) printf("grid of '%s':\n%s", names, drawn);
+    assert(!strcmp(drawn, want));
+}
+
+static void test_grid_cells(void)
+{
+    grid_is("A|B|C", "A B\nC add\n");
+    // a pair is one above the other, + on top, and the others fill the gaps in order
+    grid_is("V down|V up|A|B", "V up+ A\nV down- B\nadd .\n");
+    grid_is("A|V up|B|V down|C", "A V up+\nB V down-\nC add\n");
+    grid_is("V up|V down|C up|C down", "V up+ C up+\nV down- C down-\nadd .\n");
+    grid_is("A|V up|V down", "A V up+\nadd V down-\n");
+
+    // every mix of up to three pairs and five others, in every order of kinds: all there once, pairs whole
+    for (int pairs = 0; pairs <= 3; pairs++)
+        for (int others = 0; others <= 5; others++)
+            for (unsigned order = 0; order < 1u << (pairs + others); order++) {
+                char names[256] = "";
+                int p = 0, o = 0;
+                for (int i = 0; i < pairs + others; i++) {
+                    bool pair = order >> i & 1;
+                    if (pair ? p == pairs : o == others) goto next;
+                    char one[48];
+                    if (pair) snprintf(one, sizeof one, "%sP%d up|P%d down", i ? "|" : "", p, p), p++;
+                    else snprintf(one, sizeof one, "%sN%d", i ? "|" : "", o++);
+                    strcat(names, one);
+                }
+                named_remote(&mix, names);
+                GridCell cell[BUTTONS_MAX + 1];
+                int n = grid_cells(&mix, cell), seen[BUTTONS_MAX + 1] = {0};
+                assert(n == mix.count + 1);
+                for (int i = 0; i < n; i++) {
+                    assert(cell[i].col >= 0 && cell[i].col < 2 && !seen[cell[i].at + 1]++);
+                    for (int j = 0; j < i; j++) assert(cell[j].row != cell[i].row || cell[j].col != cell[i].col);
+                    bool up;
+                    int other = cell[i].at < 0 ? -1 : button_pair(&mix, cell[i].at, &up);
+                    for (int j = 0; other >= 0 && j < n; j++)
+                        if (cell[j].at == other)
+                            assert(cell[j].col == cell[i].col && cell[j].row == cell[i].row + (up ? 1 : -1));
+                }
+            next:;
+            }
+
+    // an arrow, OK or Back that a key sends is not drawn
+    named_remote(&mix, "Up|OK|Back|Netflix|Power");
+    assert(remote_key(&mix, K_UP, "x:Up") && remote_key(&mix, K_ACTION, "x:OK") && remote_key(&mix, K_LEFT, "x:Netflix"));
+    GridCell cell[BUTTONS_MAX + 1];
+    assert(grid_cells(&mix, cell) == 4 && cell[0].at == 2 && cell[1].at == 3 && cell[2].at == 4 && cell[3].at == -1);
+}
+
+// Moving carries a pair, and counts it once.
+static void test_move_pairs(void)
+{
+    named_remote(&mix, "A|V down|B|V up|C");
+    int unit[BUTTONS_MAX];
+    assert(named_units(&mix, unit) == 4 && unit[0] == 0 && unit[1] == 1 && unit[2] == 2 && unit[3] == 4);
+    assert(remote_key(&mix, K_UP, "x:V up"));
+    assert(remote_move(&mix, "x:V up", 0));
+    order_is(&mix, "x:V down x:V up x:A x:B x:C");
+    assert(remote_move(&mix, "x:V down", 3));
+    order_is(&mix, "x:A x:B x:C x:V down x:V up");
+    assert(remote_move(&mix, "x:A", 3));
+    order_is(&mix, "x:B x:C x:V down x:V up x:A");
+    assert(!remote_move(&mix, "x:A", 4));
+    keys_are(&mix, "up=x:V up");
+}
+
 int main(void)
 {
     test_self_checked();
@@ -2525,6 +2847,11 @@ int main(void)
     test_copy();
     test_copy_names();
     test_move();
+    test_pairs();
+    test_pair_names();
+    test_key_choices();
+    test_grid_cells();
+    test_move_pairs();
     test_hostile();
     test_tags();
     test_flip_and_tag_files();
@@ -2554,6 +2881,7 @@ int main(void)
     test_refused();
     test_store_leftovers();
     test_store_faults();
+    test_store_aside();
     test_chimes();
     puts("logic ok");
     return 0;

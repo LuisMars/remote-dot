@@ -871,7 +871,7 @@ static void skin_key(Key key)
     ui_skin(next);
 }
 
-static void remote_key(Key key)
+static void page_key(Key key)
 {
     Remote *r = current();
     if (!r->count) {
@@ -1052,7 +1052,7 @@ void ui_key(Key key, bool pressed)
     else if (teach_on()) teach_key(key);
     else if (ui.skins) skin_key(key);
     else if (ui.home) home_key(key);
-    else remote_key(key);
+    else page_key(key);
 }
 
 // ---- the app ----

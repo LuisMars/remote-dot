@@ -548,6 +548,10 @@ static bool any_learned(const Remote *r, const char *list)
 const char *layout_key(const Remote *r, Key key)
 {
     if (key >= K_NONE) return NULL;
+    if (*r->keys[key]) {
+        const Button *chosen = remote_button((Remote *)r, r->keys[key]);
+        if (chosen) return chosen->id;
+    }
     for (int i = 0; i < 3; i++) {
         const Send *send = &SENDS[r->kind][key][i];
         if (!send->id) break;
@@ -606,6 +610,8 @@ bool remote_remove(Remote *r, const char *id)
 {
     Button *b = remote_button(r, id);
     if (!b) return false;
+    for (int k = 0; k < K_NONE; k++)
+        if (!strcmp(r->keys[k], id)) r->keys[k][0] = 0;
     r->count--;
     memmove(b, b + 1, (size_t)(&r->buttons[r->count] - b) * sizeof *b);
     return true;
@@ -651,10 +657,87 @@ bool remote_name_taken(const Remote *r, const char *name, const char *own)
     return false;
 }
 
-// "<front> <label><end>" in the room a name has: front gives way first, then label.
-static void compose(char out[LABEL_MAX], const char *front, const char *label, const char *end)
+// ---- pairs ----
+
+static bool named_id(const char *id) { return !strncmp(id, "x:", 2); }
+
+// The words that make two names a pair's, the + one first; a sign may also end a word.
+static const char *const SIGNS[][2] = {{"up", "down"}, {"+", "-"}, {"brighter", "dimmer"}};
+#define LIGHT_SIGN 3   // 1 + the last of SIGNS
+
+// Which pair of SIGNS a name has a half of, from 1, or 0; stem: the other words. *up: the + half.
+static int sign_of(const char *name, char stem[LABEL_MAX], bool *up)
 {
-    int room = LABEL_MAX - 1 - (int)strlen(end), left = room - (int)strlen(label) - 1;
+    int sign = 0;
+    size_t used = 0;
+    stem[0] = 0;
+    for (const char *p = name; *p;) {
+        p += strspn(p, " ");
+        size_t length = strcspn(p, " "), keep = length;
+        for (int i = 0; !sign && length && i < LIGHT_SIGN; i++)
+            for (int half = 0; !sign && half < 2; half++) {
+                size_t n = strlen(SIGNS[i][half]);
+                bool whole = n == length && !strncasecmp(p, SIGNS[i][half], n);
+                bool ends = i == 1 && length > 1 && p[length - 1] == *SIGNS[i][half];
+                if (!whole && !ends) continue;
+                sign = i + 1;
+                *up = !half;
+                keep = whole ? 0 : length - 1;
+            }
+        if (keep && used + keep + 2 <= LABEL_MAX)
+            used += (size_t)snprintf(stem + used, LABEL_MAX - used, "%s%.*s", used ? " " : "", (int)keep, p);
+        p += length;
+    }
+    // Up and Down, + and - by themselves are arrows and signs, not halves of anything
+    return sign && sign != LIGHT_SIGN && !*stem ? 0 : sign;
+}
+
+static Quantity quantity_of(int sign, const char *stem)
+{
+    static const struct { const char *word; bool whole; Quantity what; } WORDS[] = {
+        {"vol", false, Q_VOLUME}, {"ch", true, Q_CHANNEL}, {"chan", false, Q_CHANNEL}, {"bass", false, Q_BASS},
+        {"speed", false, Q_SPEED}, {"fan", true, Q_SPEED}, {"bright", false, Q_LIGHT}, {"light", false, Q_LIGHT}};
+    if (!sign) return Q_NONE;
+    if (sign == LIGHT_SIGN) return Q_LIGHT;
+    for (const char *p = stem; *p; p += strcspn(p, " "), p += strspn(p, " "))
+        for (size_t i = 0; i < sizeof WORDS / sizeof WORDS[0]; i++) {
+            size_t n = strlen(WORDS[i].word);
+            if (!strncasecmp(p, WORDS[i].word, n) && (!WORDS[i].whole || !p[n] || p[n] == ' ')) return WORDS[i].what;
+        }
+    return Q_OTHER;
+}
+
+Quantity pair_stem(const char *name, char stem[LABEL_MAX])
+{
+    bool up;
+    int sign = sign_of(name, stem, &up);
+    return quantity_of(sign, stem);
+}
+
+int button_pair(const Remote *r, int at, bool *up)
+{
+    char stem[LABEL_MAX], other[LABEL_MAX];
+    int sign = sign_of(button_label(r->kind, r->buttons[at].id), stem, up);
+    if (!sign) return -1;
+    // the k-th + of a stem goes with its k-th -
+    int before = 0, found = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < (pass ? r->count : at); i++) {
+            bool its;
+            if (named_id(r->buttons[i].id) != named_id(r->buttons[at].id) ||
+                sign_of(button_label(r->kind, r->buttons[i].id), other, &its) != sign || strcasecmp(stem, other))
+                continue;
+            if (!pass) before += its == *up;
+            else if (its != *up && found++ == before) return i;
+        }
+    return -1;
+}
+
+// "<front> <label><end>" in the room a name has: front gives way first, then label. front is cut for a
+// label of `size` bytes, so that two halves of a pair are cut alike.
+static void compose(char out[LABEL_MAX], const char *front, const char *label, const char *end, int size)
+{
+    int room = LABEL_MAX - 1 - (int)strlen(end), left = room - size - 1;
     int cut = (int)strlen(front) < left ? (int)strlen(front) : left;
     while (cut > 0 && front[cut - 1] == ' ') cut--;
     if (cut > 0) snprintf(out, LABEL_MAX, "%.*s %s%s", cut, front, label, end);
@@ -665,41 +748,197 @@ static void compose(char out[LABEL_MAX], const char *front, const char *label, c
     }
 }
 
+// The name of the n-th try: the label, then behind the remote's name, then numbered from 2.
+static void attempt(char out[LABEL_MAX], const Remote *from, const char *label, int size, int n)
+{
+    char number[16] = "";
+    if (n > 1) snprintf(number, sizeof number, " %d", n);
+    if (!n) snprintf(out, LABEL_MAX, "%s", label);
+    else compose(out, from->name, label, number, size);
+}
+
+void copy_pair_names(const Remote *r, const Remote *from, int at, int other, bool remote_named, char a[LABEL_MAX],
+                     char b[LABEL_MAX])
+{
+    const char *first = button_label(from->kind, from->buttons[at].id);
+    const char *second = button_label(from->kind, from->buttons[other].id);
+    int size = (int)(strlen(first) > strlen(second) ? strlen(first) : strlen(second));
+    int n = remote_named;
+    do {
+        attempt(a, from, first, size, n);
+        attempt(b, from, second, size, n);
+        n++;
+    } while (remote_name_taken(r, a, "") || remote_name_taken(r, b, ""));
+}
+
 void copy_name(const Remote *r, const Remote *from, int at, char out[LABEL_MAX])
 {
     const char *label = button_label(from->kind, from->buttons[at].id);
-    snprintf(out, LABEL_MAX, "%s", label);
-    if (!remote_name_taken(r, out, "")) return;
-    compose(out, from->name, label, "");
-    for (int i = 2; remote_name_taken(r, out, ""); i++) {
-        char number[16];
-        snprintf(number, sizeof number, " %d", i);
-        compose(out, from->name, label, number);
+    int size = (int)strlen(label);
+    bool up;
+    int other = button_pair(from, at, &up);
+    if (other >= 0) {   // the other half is here behind the remote's name: so is this one
+        const char *partner = button_label(from->kind, from->buttons[other].id);
+        int both = size > (int)strlen(partner) ? size : (int)strlen(partner);
+        char theirs[LABEL_MAX];
+        attempt(theirs, from, partner, both, 1);
+        attempt(out, from, label, both, 1);
+        if (remote_name_taken(r, theirs, "") && !remote_name_taken(r, out, "")) return;
+    }
+    for (int n = 0;; n++) {
+        attempt(out, from, label, size, n);
+        if (!remote_name_taken(r, out, "")) return;
     }
 }
 
-// The index of the named button at that place among them, or -1.
-static int named_at(const Remote *r, int place)
+// ---- moving ----
+
+int named_units(const Remote *r, int unit[BUTTONS_MAX])
 {
-    for (int i = 0; i < r->count; i++)
-        if (!strncmp(r->buttons[i].id, "x:", 2) && !place--) return i;
-    return -1;
+    int n = 0;
+    for (int i = 0; i < r->count; i++) {
+        bool up;
+        if (!named_id(r->buttons[i].id)) continue;
+        int other = button_pair(r, i, &up);
+        if (other < 0 || other > i) unit[n++] = i;
+    }
+    return n;
 }
 
 bool remote_move(Remote *r, const char *id, int place)
 {
     static Button spare;   // about 2 KB: not for the stack
-    int from = 0, at;
-    while ((at = named_at(r, from)) >= 0 && strcmp(r->buttons[at].id, id)) from++;
-    if (at < 0 || place < 0 || named_at(r, place) < 0) return false;
-    // one place at a time, past its neighbour among the named ones: the others stay where they are
-    for (int step = place > from ? 1 : -1; from != place; from += step) {
-        int a = named_at(r, from), b = named_at(r, from + step);
-        spare = r->buttons[a];
-        r->buttons[a] = r->buttons[b];
-        r->buttons[b] = spare;
+    int unit[BUTTONS_MAX], n = named_units(r, unit), from = -1;
+    bool up;
+    for (int u = 0; u < n; u++) {
+        int other = button_pair(r, unit[u], &up);
+        if (!strcmp(r->buttons[unit[u]].id, id) || (other >= 0 && !strcmp(r->buttons[other].id, id))) from = u;
+    }
+    if (from < 0 || place < 0 || place >= n) return false;
+    int moved = unit[from];
+    for (int step = place > from ? 1 : -1; from != place; from += step) unit[from] = unit[from + step];
+    unit[place] = moved;
+    // the named buttons in their new order, into the places the named ones have
+    int order[BUTTONS_MAX], slot[BUTTONS_MAX], count = 0, slots = 0;
+    for (int u = 0; u < n; u++) {
+        int other = button_pair(r, unit[u], &up);
+        order[count++] = unit[u];
+        if (other >= 0) order[count++] = other;
+    }
+    for (int i = 0; i < r->count; i++)
+        if (named_id(r->buttons[i].id)) slot[slots++] = i;
+    for (int k = 0; k < slots; k++) {   // one swap each, and what was there is looked up where it went
+        if (order[k] == slot[k]) continue;
+        spare = r->buttons[slot[k]];
+        r->buttons[slot[k]] = r->buttons[order[k]];
+        r->buttons[order[k]] = spare;
+        for (int later = k + 1; later < slots; later++)
+            if (order[later] == slot[k]) order[later] = order[k];
     }
     return true;
+}
+
+// ---- what the Dot's buttons send ----
+
+bool remote_key(Remote *r, Key key, const char *id)
+{
+    if (key >= K_NONE || (*id && !remote_button(r, id))) return false;
+    snprintf(r->keys[key], sizeof r->keys[key], "%s", id);
+    return true;
+}
+
+bool remote_rename(Remote *r, const char *id, const char *to)
+{
+    Button *b = remote_button(r, id);
+    if (!b || !named_id(id) || !named_id(to) || !id_valid(r->kind, to)) return false;
+    char was[sizeof b->id];
+    snprintf(was, sizeof was, "%s", b->id);   // id may be the button's own
+    snprintf(b->id, sizeof b->id, "%s", to);
+    for (int k = 0; k < K_NONE; k++)
+        if (!strcmp(r->keys[k], was)) snprintf(r->keys[k], sizeof r->keys[k], "%s", b->id);
+    return true;
+}
+
+// The named button with that name, whatever the case, or NULL.
+static const Button *by_name(const Remote *r, const char *name)
+{
+    for (int i = 0; i < r->count; i++)
+        if (named_id(r->buttons[i].id) && !strcasecmp(r->buttons[i].id + 2, name)) return &r->buttons[i];
+    return NULL;
+}
+
+// The D-pad's own names, by Key.
+static const char *const OWN[K_NONE] = {"Up", "Down", "Left", "Right", "OK", "Back"};
+
+// Puts the first pair of that quantity on two keys, if neither has anything.
+static void give_pair(Remote *r, Quantity what, Key plus, Key minus)
+{
+    if (*r->keys[plus] || *r->keys[minus]) return;
+    for (int i = 0; i < r->count; i++) {
+        char stem[LABEL_MAX];
+        bool up;
+        int other = button_pair(r, i, &up);
+        if (other < 0 || pair_stem(button_label(r->kind, r->buttons[i].id), stem) != what) continue;
+        remote_key(r, plus, r->buttons[up ? i : other].id);
+        remote_key(r, minus, r->buttons[up ? other : i].id);
+        return;
+    }
+}
+
+void mix_keys(Remote *r)
+{
+    memset(r->keys, 0, sizeof r->keys);
+    for (int k = 0; k < K_NONE; k++) {
+        const Button *b = by_name(r, OWN[k]);
+        if (b) remote_key(r, (Key)k, b->id);
+    }
+    give_pair(r, Q_VOLUME, K_UP, K_DOWN);
+    give_pair(r, Q_CHANNEL, K_RIGHT, K_LEFT);
+}
+
+// ---- the page of named buttons ----
+
+// An arrow, OK or Back that a key sends is pressed there, not on the screen.
+static bool on_a_key(const Remote *r, const char *id)
+{
+    bool own = false;
+    for (int k = 0; k < K_NONE; k++) own |= !strcasecmp(id + 2, OWN[k]);
+    for (int k = 0; own && k < K_NONE; k++)
+        if (!strcmp(r->keys[k], id)) return true;
+    return false;
+}
+
+int grid_cells(const Remote *r, GridCell out[BUTTONS_MAX + 1])
+{
+    bool taken[2 * BUTTONS_MAX + 4][2] = {0};
+    int n = 0;
+    for (int i = 0; i <= r->count; i++) {
+        bool add = i == r->count, up = false;
+        int other = -1;
+        if (!add) {
+            if (!named_id(r->buttons[i].id) || on_a_key(r, r->buttons[i].id)) continue;
+            other = button_pair(r, i, &up);
+            if (other >= 0 && other < i) continue;   // placed with its other half
+        }
+        int cell = 0;
+        while (taken[cell / 2][cell % 2] || (other >= 0 && taken[cell / 2 + 1][cell % 2])) cell++;
+        int8_t row = (int8_t)(cell / 2), col = (int8_t)(cell % 2);
+        taken[row][col] = true;
+        if (other < 0) {
+            out[n++] = (GridCell){(int8_t)(add ? -1 : i), row, col};
+            continue;
+        }
+        taken[row + 1][col] = true;
+        out[n++] = (GridCell){(int8_t)(up ? i : other), row, col};
+        out[n++] = (GridCell){(int8_t)(up ? other : i), (int8_t)(row + 1), col};
+    }
+    for (int i = 1; i < n; i++) {   // reading order
+        GridCell c = out[i];
+        int j = i;
+        for (; j && out[j - 1].row * 2 + out[j - 1].col > c.row * 2 + c.col; j--) out[j] = out[j - 1];
+        out[j] = c;
+    }
+    return n;
 }
 
 const Signal *button_next(Button *b)
@@ -778,6 +1017,8 @@ bool tag_look(TagSeen *s, const char *tag, uint32_t now_ms)
     return fresh;
 }
 
+static const char *const KEY_NAMES[K_NONE] = {"up", "down", "left", "right", "blue", "red"};
+
 // Whether what a file would say of r can be read back.
 static bool writable(const Remote *r)
 {
@@ -789,6 +1030,8 @@ static bool writable(const Remote *r)
         if (!id_valid(r->kind, b->id) || b->count < 1 || b->count > 2) return false;
         if (b->sends && b->sends != 1 && b->sends != 3) return false;
     }
+    for (int k = 0; k < K_NONE; k++)
+        if (!memchr(r->keys[k], 0, sizeof r->keys[k])) return false;
     return true;
 }
 
@@ -802,6 +1045,8 @@ size_t remote_format(const Remote *r, char *out, size_t cap)
     if (r->flip_mute) put(&w, "flip 1\n");
     for (int i = 0; i < TAGS_MAX; i++)
         if (*r->tags[i]) put(&w, "tag %s\n", r->tags[i]);
+    for (int k = 0; k < K_NONE; k++)
+        if (*r->keys[k] && remote_button((Remote *)r, r->keys[k])) put(&w, "key %s %s\n", KEY_NAMES[k], r->keys[k]);
     for (int i = 0; i < r->count; i++) {
         const Button *b = &r->buttons[i];
         put(&w, "button %s\n", b->id);
@@ -885,7 +1130,7 @@ static bool parse_header(Remote *r, Span *text)
     return true;
 }
 
-// The lines a file may have before its buttons: whether it mutes face down, then its tags.
+// The lines a file may have before its buttons: whether it mutes face down, its tags, then its keys.
 static bool parse_extras(Remote *r, Span *text)
 {
     Span rest = *text, line;
@@ -902,6 +1147,18 @@ static bool parse_extras(Remote *r, Span *text)
         // a NUL inside the line would cut it short
         if (strlen(tag) != line.len || remote_linked(r, tag) || !remote_link(r, tag)) return false;
         n++;
+    }
+    for (rest = *text; next_line(&rest, &line) && skip(&line, "key "); *text = rest) {
+        int k = 0;
+        while (k < K_NONE && !(line.len > strlen(KEY_NAMES[k]) && !memcmp(line.p, KEY_NAMES[k], strlen(KEY_NAMES[k])) &&
+                               line.p[strlen(KEY_NAMES[k])] == ' ')) k++;
+        if (k == K_NONE || *r->keys[k] || !skip(&line, KEY_NAMES[k]) || !skip(&line, " ")) return false;
+        // an id that a button could have: a choice of one the file turns out not to have is dropped
+        char id[sizeof r->keys[k]] = {0};
+        if (line.len >= sizeof id) return false;
+        memcpy(id, line.p, line.len);
+        if (strlen(id) != line.len || !id_valid(r->kind, id)) return false;
+        memcpy(r->keys[k], id, sizeof id);
     }
     return true;
 }
@@ -959,7 +1216,11 @@ static bool parse(Remote *r, Span text)
             continue;
         }
         if (b && !b->count) return false;
-        if (is(line, "end")) return !text.len;
+        if (is(line, "end")) {
+            for (int k = 0; k < K_NONE; k++)
+                if (*r->keys[k] && !remote_button(r, r->keys[k])) r->keys[k][0] = 0;
+            return !text.len;
+        }
         if (!skip(&line, "button ") || !(b = parse_button(r, line))) return false;
     }
     return false;
