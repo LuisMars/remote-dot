@@ -702,7 +702,7 @@ static void test_slots(void)
         r->sends = 3;
         int seen = 0;
         for (int page = 0; page < layout_pages(r); page++) {
-            char name[32];
+            char name[48];
             snprintf(name, sizeof name, "%s%s", LAYOUTS[k].id, page ? "_page2" : "");
             shot(name);
             Placed placed[PLACED_MAX];
@@ -6193,7 +6193,7 @@ static void test_displaced_slots(void)
         }
         boot(FINE, 1, &r);
         tap_text("TV");
-        char name[32];
+        char name[48];
         for (int page = 0, found = 0; page < layout_pages(r); page++) {
             snprintf(name, sizeof name, "displaced_%d_%d", taken, page + 1);
             shot(name);
