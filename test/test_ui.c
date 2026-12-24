@@ -6220,6 +6220,16 @@ static void test_displaced_slots(void)
     boot(FINE, 1, &r);
     tap_text("TV");
     assert(!says("Use the D-pad") && find_image(lv_screen_active(), icon_for("up", "Up", &ok)));
+    // when no arrow sends anything, only the buttons that do are named
+    static const struct { const char *ids, *says; } ONLY[] = {
+        {"ok", "Use blue"}, {"back", "Use red"}, {"ok back", "Use blue or red"}, {"up ok", "Use the D-pad"}};
+    for (int i = 0; i < 4; i++) {
+        r = make(TV, "TV", ONLY[i].ids);
+        boot(FINE, 1, &r);
+        tap_text("TV");
+        assert(says(ONLY[i].says) && says("Use the D-pad") == (i == 3));
+        usable("keys_only_colour");
+    }
 }
 
 // The ways round the named buttons when few arrows are free.

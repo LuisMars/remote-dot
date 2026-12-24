@@ -2898,6 +2898,53 @@ static void test_long_pair_names(void)
     }
 }
 
+// A cut never makes a sign word of a longer one, and a whole one in a remote's name is not put in front: the
+// halves still pair after three clashes.
+static void test_cut_names_pair(void)
+{
+    Signal s = nec(1);
+    static const char *const REMOTES[] = {"Upstairs TV", "Downstairs", "Upper room", "Up TV", "TV +", "Brighterness",
+                                          "X Upside", "Ab+c-d"};
+    static const char *const STEMS[] = {"Bedroom speaker vol", "Downy Upx speaker vol", "Kitchen Upper Dimmers",
+                                        "Aaaaaaaaaaaaaaaaaaaaaaaa"};
+    static const char *const SIGNED[][2] = {{" +", " -"}, {"+", "-"}, {" up", " down"}, {" brighter", " dimmer"}};
+    for (size_t f = 0; f < sizeof REMOTES / sizeof REMOTES[0]; f++)
+        for (size_t m = 0; m < sizeof STEMS / sizeof STEMS[0]; m++)
+            for (size_t w = 0; w < sizeof SIGNED / sizeof SIGNED[0]; w++)
+                for (int length = 1; length <= 24; length++) {
+                    char id[2][LABEL_MAX + 2];
+                    int stem = length - (int)strlen(SIGNED[w][1]);
+                    if (stem < 1 || stem > (int)strlen(STEMS[m])) continue;
+                    bar = (Remote){.kind = OTHER, .sends = 1};
+                    snprintf(bar.name, sizeof bar.name, "%s", REMOTES[f]);
+                    bool ok = true, up;
+                    for (int half = 0; half < 2; half++) {
+                        snprintf(id[half], sizeof id[half], "x:%.*s%s", stem, STEMS[m], SIGNED[w][half]);
+                        ok = ok && remote_set(&bar, id[half], &s, 1);
+                    }
+                    assert(ok);
+                    if (button_pair(&bar, 0, &up) != 1) continue;
+                    for (int single = 0; single < 2; single++) {
+                        mix = (Remote){.kind = OTHER, .name = "Mix", .sends = 1};
+                        for (int copy = 0; copy < 4; copy++) {
+                            char name[2][LABEL_MAX], made_id[LABEL_MAX + 2];
+                            if (!single) copy_pair_names(&mix, &bar, 0, 1, false, name[0], name[1]);
+                            for (int half = 0; half < 2; half++) {
+                                if (single) copy_name(&mix, &bar, half, name[half]);
+                                snprintf(made_id, sizeof made_id, "x:%s", name[half]);
+                                ok = !remote_button(&mix, made_id) && remote_set(&mix, made_id, &s, 1);
+                                assert(ok);
+                            }
+                            int other = button_pair(&mix, mix.count - 2, &up);
+                            if (other != mix.count - 1)
+                                printf("'%s', %s copy %d: '%s' and '%s'\n", bar.name, single ? "single" : "pair", copy,
+                                       name[0], name[1]);
+                            assert(other == mix.count - 1);
+                        }
+                    }
+                }
+}
+
 // The grid as text: a row a line, "." for an empty cell, a pair's halves marked + and -.
 static void grid_is(const char *names, const char *want)
 {
@@ -3004,6 +3051,7 @@ int main(void)
     test_pairs();
     test_pair_names();
     test_long_pair_names();
+    test_cut_names_pair();
     test_key_choices();
     test_grid_cells();
     test_move_pairs();

@@ -276,7 +276,10 @@ static void learned_page(const Remote *r)
 // A TV taught nothing that goes on the screen.
 static void keys_only_page(const Remote *r)
 {
-    words("Use the D-pad", &kui_font_title, skin->text, SCREEN_W / 2, 180, 340);
+    bool arrows = false, blue = layout_key(r, K_ACTION) != NULL, red = layout_key(r, K_BACK) != NULL;
+    for (int k = K_UP; k <= K_RIGHT; k++) arrows |= layout_key(r, (Key)k) != NULL;
+    const char *way = arrows ? "Use the D-pad" : blue && red ? "Use blue or red" : blue ? "Use blue" : "Use red";
+    words(way, &kui_font_title, skin->text, SCREEN_W / 2, 180, 340);
     if (page_count(r) > 1)
         more_face(button(lv_screen_active(), DO_MORE, 0, LOOK_QUIET, 156, 268, 190, 116));
 }

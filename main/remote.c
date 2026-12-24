@@ -759,6 +759,40 @@ static bool sign_at(const char *label, size_t *at, size_t *length)
     return false;
 }
 
+static bool sign_word(const char *p, size_t n)
+{
+    for (int i = 0; i < LIGHT_SIGN; i++)
+        for (int half = 0; half < 2; half++)
+            if (strlen(SIGNS[i][half]) == n && !strncasecmp(p, SIGNS[i][half], n)) return true;
+    return n > 1 && (p[n - 1] == '+' || p[n - 1] == '-');
+}
+
+// The most of the first n characters of s that neither ends in a space nor cuts a word into a sign's
+// ("Upstairs" to "Up"), which the halves of a pair would then be read by.
+static int cut_at(const char *s, int n)
+{
+    for (;; n--) {
+        while (n > 0 && s[n - 1] == ' ') n--;
+        if (!n || !s[n] || s[n] == ' ') return n;
+        int word = n;
+        while (word && s[word - 1] != ' ') word--;
+        if (!sign_word(s + word, (size_t)(n - word))) return n;
+    }
+}
+
+// The words of name that are no sign's: put before a label, one would be read in place of the label's own.
+static void unsigned_words(char out[LABEL_MAX], const char *name)
+{
+    size_t used = 0;
+    out[0] = 0;
+    for (const char *p = name; *p; p += strcspn(p, " ")) {
+        p += strspn(p, " ");
+        size_t n = strcspn(p, " ");
+        if (n && !sign_word(p, n))
+            used += (size_t)snprintf(out + used, LABEL_MAX - used, "%s%.*s", used ? " " : "", (int)n, p);
+    }
+}
+
 // label without `over` of its characters, from the words beside its sign: before it, then after it. Both
 // halves of a pair lose the same ones, so that they stay one.
 static void shorten(char out[LABEL_MAX], const char *label, int over)
@@ -766,8 +800,7 @@ static void shorten(char out[LABEL_MAX], const char *label, int over)
     size_t at, length, n = strlen(label);
     if (over <= 0 || !sign_at(label, &at, &length)) {
         int keep = (int)n - (over > 0 ? over : 0);
-        while (keep > 0 && label[keep - 1] == ' ') keep--;
-        snprintf(out, LABEL_MAX, "%.*s", keep, label);
+        snprintf(out, LABEL_MAX, "%.*s", cut_at(label, keep > 0 ? keep : 0), label);
         return;
     }
     bool attached = at && label[at - 1] != ' ';
@@ -776,10 +809,8 @@ static void shorten(char out[LABEL_MAX], const char *label, int over)
     const char *rest = label + n - back;
     while (*rest == ' ') rest++, back--;
     int cut = over < front ? over : front;
-    front -= cut;
-    back = over - cut < back ? back - (over - cut) : 0;
-    while (front && label[front - 1] == ' ') front--;
-    while (back && rest[back - 1] == ' ') back--;
+    if (cut) front = cut_at(label, front - cut);
+    back = cut_at(rest, over - cut < back ? back - (over - cut) : 0);
     snprintf(out, LABEL_MAX, "%.*s%s%.*s%s%.*s", front, label, front && !attached ? " " : "", (int)length,
              label + at, back ? " " : "", back, rest);
 }
@@ -789,8 +820,14 @@ static void shorten(char out[LABEL_MAX], const char *label, int over)
 static void compose(char out[LABEL_MAX], const char *front, const char *label, const char *end, int size)
 {
     int room = LABEL_MAX - 1 - (int)strlen(end), left = room - size - 1;
+    size_t at, length;
+    char words[LABEL_MAX];
+    if (sign_at(label, &at, &length)) {
+        unsigned_words(words, front);
+        front = words;
+    }
     int cut = (int)strlen(front) < left ? (int)strlen(front) : left;
-    while (cut > 0 && front[cut - 1] == ' ') cut--;
+    cut = cut > 0 ? cut_at(front, cut) : 0;
     if (cut > 0) snprintf(out, LABEL_MAX, "%.*s %s%s", cut, front, label, end);
     else {
         char fitted[LABEL_MAX];
