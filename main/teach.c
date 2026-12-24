@@ -19,6 +19,10 @@
 #define PROMPT_X   164    // the bar, right of the arrow's target
 #define PROMPT_W   266
 #define NARROW_W   168    // of it beside "Copy"
+#define SHORT_H    130    // half a joined rocker under this has no room for the small sign
+#define SIGN_END   59     // where its + ends, from its outer end; the - ends at MINUS_END
+#define MINUS_END  44
+#define SMALL_END  20     // the half of the small sign that reaches into a tall one
 
 enum {   // what a button does; below STEPS, it is that step of the walk
     W_DONE = STEPS, W_SKIP, W_KIND, W_OK = W_KIND + KIND_COUNT, W_MIX, W_COPY, W_RETRY, W_SEND, W_LATER, W_YES, W_NO, W_AGAIN,
@@ -855,8 +859,9 @@ static void draw_wave(lv_event_t *e)
         for (int i = 0; i < 2; i++) row(layer, &t.echo[i], scale, colour, &a, a.y1 + i * (h + 6), h);
         return;
     }
+    bool joined = lv_obj_has_state(lv_obj_get_parent(o), LV_STATE_USER_4);
     if (step != t.lit) {
-        if (!taught(step)) return;   // the light moved and the screen has not been drawn again yet
+        if (joined || !taught(step)) return;   // the light moved and the screen has not been drawn again yet
         const Signal *s = &taught(step)->signal[0];
         row(layer, s, wave_length(s, NULL), lv_color_hex(skin->muted), &a, a.y1, lv_area_get_height(&a));
         return;
@@ -865,7 +870,8 @@ static void draw_wave(lv_event_t *e)
     lv_color_t ink = lv_color_hex(skin->bg);
     uint32_t scale = shown ? wave_length(&t.learner.heard[0], NULL) : 0;
     for (int i = 0; i < shown; i++) row(layer, &t.learner.heard[i], scale, ink, &a, a.y1 + i * (h + 6), h);
-    if (shown < 2 && listening()) row(layer, NULL, 0, ink, &a, a.y1 + shown * (h + 6), h);
+    if (joined && !shown && listening()) row(layer, NULL, 0, ink, &a, a.y1, lv_area_get_height(&a));
+    else if (shown < 2 && listening()) row(layer, NULL, 0, ink, &a, a.y1 + shown * (h + 6), h);
 }
 
 // Two rows high for the lit button and for two matching presses, else a small quiet line.
@@ -874,10 +880,14 @@ static void place_wave(lv_obj_t *wave, const Placed *p, bool big)
     bool tall = p->h > 120, up;
     lv_obj_t *key = lv_obj_get_parent(wave);
     lv_obj_set_size(wave, p->w - 24, big ? tall ? 34 : 28 : 12);
-    if (lv_obj_has_state(key, LV_STATE_USER_4)) {   // half a joined rocker: between its sign and the small one
+    if (lv_obj_has_state(key, LV_STATE_USER_4)) {   // half a joined rocker: in the middle of what its sign leaves
         rocker(p->slot->id, &up);
-        int high = lv_obj_get_style_height(key, 0), from_end = 60, size = big ? tall ? 34 : 28 : 12;
-        lv_obj_set_pos(wave, 12, up ? from_end : high - from_end - size);
+        int high = lv_obj_get_style_height(key, 0), size = big ? tall ? 34 : 28 : 12;
+        lv_obj_t *small = lv_obj_get_child(key, 2);   // if it was kept; else this is the wave
+        bool kept = lv_obj_check_type(small, &lv_image_class) || lv_obj_check_type(small, &lv_label_class);
+        int from = up ? SIGN_END : MINUS_END, to = kept ? high - SMALL_END : high;
+        int y = (from + to - size) / 2;   // from the outer end
+        lv_obj_set_pos(wave, 12, up ? y : high - y - size);
     } else lv_obj_set_pos(wave, 12, p->h - (big ? tall ? 46 : 38 : 30));
 }
 
@@ -890,20 +900,32 @@ static const Placed *other_of(int step)
     return other;
 }
 
+// 2 the one being taught, 1 taught, 0 not yet: what a step's button looks like.
+static int look_of_step(int step) { return step == t.lit ? 2 : taught(step) != NULL; }
+
 static void slot_button(int step)
 {
     const Placed *p = &t.walk[step].at;
     bool is_lit = step == t.lit, known = taught(step) != NULL;
     lv_obj_t *o = screen_button(step, is_lit ? LOOK_ACTION : known ? LOOK_SOLID : LOOK_QUIET, p->x, p->y, p->w, p->h);
     const Placed *other = other_of(step);
-    if (other) rocker_half(o, p, other);
-    else {   // the face sits higher when there is a wave under it, which is taller when lit
+    if (other) {
+        rocker_half(o, p, other);
+        int its = step;
+        for (int i = 0; i < t.steps; i++)
+            if (t.walk[i].page == t.page && &t.walk[i].at == other) its = i;
+        // The prompt names the key, so a short rocker does without its small sign; and so does one whose
+        // halves differ, which would cut it in two colours.
+        if (lv_obj_get_style_height(o, 0) < SHORT_H || look_of_step(step) != look_of_step(its))
+            lv_obj_delete(lv_obj_get_child(o, 2));
+    } else {   // the face sits higher when there is a wave under it, which is taller when lit
         int under = is_lit || step == t.echo_step ? p->h > 120 ? 48 : 40 : 30;
         lv_obj_t *front = box(o, 0, 0, p->w, is_lit || known ? p->h - under : p->h);   // no wave, no room for one
         lv_obj_set_state_trickle(front, true);   // so that icons turn dark with their button
         face(front, t.walk[step].slot);
     }
-    if (!is_lit && !known) return;
+    // a taught half of a rocker says so by its tint alone
+    if (!is_lit && (!known || (other && step != t.echo_step))) return;
     lv_obj_t *wave = box(o, 0, 0, 0, 0);
     place_wave(wave, p, is_lit || step == t.echo_step);
     if (step == t.echo_step) t.echo_wave = wave;

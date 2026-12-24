@@ -356,16 +356,18 @@ static void check(const char *screen)
         // the shape of a joined rocker is told from the glass; its small sign, cut in two, stays clear of the sign
         if (lv_obj_has_state(o, JOINED) && lv_obj_is_clickable(o)) {
             lv_obj_t *shape = lv_obj_get_child(o, 0), *sign = lv_obj_get_child(o, 1), *small = lv_obj_get_child(o, 2);
+            // teaching leaves the small sign off a short rocker, and its wave may take that place
+            bool there = small && (lv_obj_check_type(small, &lv_image_class) || lv_obj_check_type(small, &lv_label_class));
             double tone = contrast(lv_obj_get_style_bg_color(shape, 0), lv_color_hex(skin->bg));
             double need = lv_color_eq(lv_obj_get_style_bg_color(shape, 0), lv_color_hex(skin->quiet)) ? 1.095 : 1.175;
             CHECK(tone >= need, "rocker at %d,%d has a tone of %.3f", (int)a.x1, (int)a.y1, tone);
             lv_area_t whole_shape, big, little;
             lv_obj_get_coords(shape, &whole_shape);
             lv_obj_get_coords(sign, &big);
-            lv_obj_get_coords(small, &little);
-            CHECK(little.y1 > big.y2 + 8 || little.y2 < big.y1 - 8, "the small sign crowds at %d,%d", (int)a.x1,
+            if (there) lv_obj_get_coords(small, &little);
+            CHECK(!there || little.y1 > big.y2 + 8 || little.y2 < big.y1 - 8, "the small sign crowds at %d,%d", (int)a.x1,
                   (int)a.y1);
-            CHECK(little.x1 >= whole_shape.x1 && little.x2 <= whole_shape.x2, "the small sign is cut at %d,%d",
+            CHECK(!there || (little.x1 >= whole_shape.x1 && little.x2 <= whole_shape.x2), "the small sign is cut at %d,%d",
                   (int)a.x1, (int)a.y1);
         }
         // a label or an icon stays inside the button it names
@@ -3386,6 +3388,12 @@ static void test_one_thing(void)
 
 static const Signal *signal_of(Remote *r, const char *id) { return &remote_button(r, id)->signal[0]; }
 
+static bool things_like(lv_obj_t *o, const char *id)
+{
+    bool alone;
+    return find_image(o, icon_for(id, "", &alone)) != NULL;
+}
+
 static void test_rockers(void)
 {
     Remote *r = make(TV, "TV", NULL);
@@ -3462,6 +3470,46 @@ static void test_rockers(void)
     lv_obj_get_coords(lv_obj_get_child(lit_half, 0), &first);
     lv_obj_get_coords(lv_obj_get_child(other, 0), &second);
     assert(!lv_memcmp(&first, &second, sizeof first));
+    // the prompt names the key, so a short rocker has no small sign; only the half being taught has a wave,
+    // in the free space under its sign
+    assert(!things_like(lit_half, "vol_up") && !things_like(other, "vol_down"));
+    assert(lv_obj_get_child_count(lit_half) == 3 && lv_obj_get_child_count(other) == 2);
+    lv_area_t half, sign, wave;
+    lv_obj_get_coords(lit_half, &half);
+    lv_obj_get_coords(lv_obj_get_child(lit_half, 1), &sign);
+    lv_obj_get_coords(lv_obj_get_child(lit_half, 2), &wave);
+    int ink = (sign.y1 + sign.y2) / 2 + 19;   // where the + ends
+    assert(wave.y1 >= ink && wave.y2 <= half.y2 && abs((wave.y1 - ink) - (half.y2 - wave.y2)) <= 2);
+    // once taught, its tint says so: no wave
+    press(1, true);
+    saved(true);
+    run(600);
+    tap_text("Not now");   // the first button's test
+    run(20);
+    there = teach_spot(TV, "vol_up", &found);
+    assert(there && is_colour(lv_obj_get_child(found.obj, 0), skin->tint));
+    assert(lv_obj_get_child_count(found.obj) == 2);
+    usable("teach_rocker_taught");
+    capture("teach_rocker_taught");
+    tap(found.x, found.y + 110);   // its other half
+    cancelled();
+    there = teach_spot(TV, "vol_down", &found);
+    assert(there && is_colour(lv_obj_get_child(found.obj, 0), skin->accent) && lv_obj_get_child_count(found.obj) == 3);
+    lv_obj_get_coords(found.obj, &half);
+    lv_obj_get_coords(lv_obj_get_child(found.obj, 2), &wave);
+    assert(wave.y1 >= half.y1 && wave.y2 <= half.y2 - 44);
+    usable("teach_rocker_minus");
+    capture("teach_rocker_minus");
+    // a tall one too: with one half lit its small sign would be in two colours
+    add("Fan", 0, NULL);
+    there = teach_spot(FAN, "speed_up", &found);
+    assert(there && lv_obj_get_height(found.obj) > 130 && !things_like(found.obj, "speed_up"));
+    usable("teach_rocker_tall");
+    capture("teach_rocker_tall");
+    // while two halves alike keep it
+    add("Soundbar", 0, NULL);
+    there = teach_spot(SOUNDBAR, "bass_up", &found);
+    assert(there && find_label(found.obj, "Bass"));
 }
 
 // The i-th tile of the named buttons; the one that adds comes last.
