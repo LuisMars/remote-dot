@@ -92,6 +92,26 @@ static int buttons_of(const Remote *r, uint8_t out[BUTTONS_MAX])
     return n;
 }
 
+// The other half of c's pair, which is ticked with it, or -1.
+static int partner(Choice c)
+{
+    bool up;
+    return button_pair(screen_library()->items[c.remote], c.button, &up);
+}
+
+// What the list of ticks has a tile for: every button, a pair once. Returns how many.
+static int tiles_of(const Remote *r, uint8_t out[BUTTONS_MAX])
+{
+    int n = buttons_of(r, out), kept = 0;
+    for (int i = 0; i < n; i++) {
+        bool up, shown = false;
+        int other = button_pair(r, out[i], &up);
+        for (int j = 0; j < kept; j++) shown |= out[j] == other;
+        if (!shown) out[kept++] = out[i];
+    }
+    return kept;
+}
+
 static int ticked(Choice c)
 {
     for (int i = 0; i < p.count; i++)
@@ -189,7 +209,12 @@ static void fill_slot(Made *s, int cell)
     if (s->cell == cell && s->ticked == number && s->chosen == chosen) return;
     if (s->cell != cell) {
         const Remote *r = screen_library()->items[p.cell[cell].remote];
+        char both[LABEL_MAX + 4];
         const char *name = button_label(r->kind, r->buttons[p.cell[cell].button].id);
+        if (partner(p.cell[cell]) >= 0) {
+            pair_label(r, p.cell[cell].button, both);
+            name = both;
+        }
         lv_point_t size;
         int width = lv_obj_get_style_width(s->name, 0), most = 2 * lv_font_get_line_height(&kui_font_button);
         lv_text_get_size(&size, name, &kui_font_button, 0, 0, width, LV_TEXT_FLAG_NONE);
@@ -207,7 +232,12 @@ static void fill_slot(Made *s, int cell)
     // an empty circle to begin with, so that nothing moves when it is ticked
     lv_obj_set_style_bg_color(s->mark, lv_color_hex(number < 0 ? skin->bg : skin->accent), 0);
     char digits[12] = "";
-    if (number >= 0) snprintf(digits, sizeof digits, "%d", number + 1);
+    if (number >= 0) {   // its place among the ticked tiles, where a pair is one
+        int place = 1;
+        for (int i = 0; i < number; i++)
+            place += !(i && p.chosen[i - 1].remote == p.chosen[i].remote && partner(p.chosen[i - 1]) == p.chosen[i].button);
+        snprintf(digits, sizeof digits, "%d", place);
+    }
     lv_label_set_text(s->number, digits);
 }
 
@@ -262,7 +292,7 @@ static void tick_list(void)
         lv_obj_set_pos(name, 4, y);
         y += HEADING;
         uint8_t at[BUTTONS_MAX];
-        int n = buttons_of(lib->items[i], at);
+        int n = tiles_of(lib->items[i], at);
         for (int j = 0; j < n; j++) {
             int cell = p.cells++;
             p.cell[cell] = (Choice){(uint8_t)i, at[j]};
@@ -390,12 +420,15 @@ static Pick choose(int what)
         p.cursor = what;   // back here if it could not be saved
         return PICK_DONE;
     }
-    int at = ticked(c);
-    p.full = at < 0 && p.count == BUTTONS_MAX;
+    int at = ticked(c), other = partner(c), buttons = other < 0 ? 1 : 2;   // a pair's halves stay together
+    p.full = at < 0 && p.count + buttons > BUTTONS_MAX;
     if (at >= 0) {
-        p.count--;
-        memmove(&p.chosen[at], &p.chosen[at + 1], (size_t)(p.count - at) * sizeof p.chosen[0]);
-    } else if (!p.full) p.chosen[p.count++] = c;
+        p.count -= buttons;
+        memmove(&p.chosen[at], &p.chosen[at + buttons], (size_t)(p.count - at) * sizeof p.chosen[0]);
+    } else if (!p.full) {
+        p.chosen[p.count++] = c;
+        if (other >= 0) p.chosen[p.count++] = (Choice){c.remote, (uint8_t)other};
+    }
     show_window();
     show_count();
     return PICK_GOES_ON;

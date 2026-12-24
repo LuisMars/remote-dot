@@ -5924,6 +5924,42 @@ static void test_pair_grid(void)
     assert(!*keyed->keys[K_UP] && keyed->count == 1);
 }
 
+// Ticking for a mix takes a pair with one tap, names both alike, and puts volume and channel on the D-pad.
+static void test_pair_mix(void)
+{
+    Remote *three[] = {make(TV, "TV", "vol_up vol_down ch_up ch_down power"), make(SOUNDBAR, "Soundbar", "vol_up vol_down"),
+                       make(OTHER, "Lamp", "x:Film x:Brighter x:Dimmer")};
+    boot(FINE, 3, three);
+    tap_text("Add\nremote");
+    tap_text("Mix");
+    type_keys("sofa");
+    tap_key("Done");
+    // TV: Power, Volume, Channel. Soundbar: Volume. Lamp: Film, Light.
+    assert(says("Volume + -") && says("Channel + -") && says("Light + -") && !says("Volume up") && !says("Brighter"));
+    shot("tick_pairs");
+    tap_pick(1);
+    assert(says("2 chosen"));
+    tap_pick(1);
+    assert(says("Tick buttons"));
+    static const int order[] = {0, 1, 3, 2, 5};   // TV Power and Volume, Soundbar Volume, TV Channel, the light
+    for (int i = 0; i < 5; i++) tap_pick(order[i]);
+    assert(says("9 chosen"));
+    shot("tick_pairs_chosen");
+    tap_text("Done");
+    done(true);
+    Remote *sofa = library->items[3];
+    static const char *const names[] = {"x:Power",         "x:TV Volume up",       "x:TV Volume down",
+                                        "x:Soundbar Volume up", "x:Soundbar Volume down", "x:Channel up",
+                                        "x:Channel down",  "x:Brighter",           "x:Dimmer"};
+    assert(sofa->count == 9);
+    for (int i = 0; i < 9; i++) assert(!strcmp(sofa->buttons[i].id, names[i]));
+    assert(!strcmp(sofa->keys[K_UP], "x:TV Volume up") && !strcmp(sofa->keys[K_DOWN], "x:TV Volume down") &&
+           !strcmp(sofa->keys[K_RIGHT], "x:Channel up") && !strcmp(sofa->keys[K_LEFT], "x:Channel down") &&
+           !*sofa->keys[K_ACTION] && !*sofa->keys[K_BACK]);
+    assert(says("Sofa") && !strcmp(middle_word(sofa, "x:TV Volume up"), "TV"));
+    shot("mix_pairs");
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -6034,6 +6070,7 @@ int main(int argc, char **argv)
     test_copy_taught();
     test_move();
     test_pair_grid();
+    test_pair_mix();
     test_up_from_page_two();
     test_copy_focus_left_behind();
     test_copies_still_tried();

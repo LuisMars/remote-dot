@@ -169,20 +169,62 @@ static int place_of(const Remote *r)
     return 0;
 }
 
+static void copy_as(Remote *r, const char *name, const Remote *from, int at)
+{
+    char id[LABEL_MAX + 2];
+    snprintf(id, sizeof id, "x:%s", name);
+    bool ok = remote_copy(r, id, from, at);
+    assert(ok);
+    (void)ok;
+}
+
+// The other half of the i-th chosen, when it is the one chosen after it; else -1.
+static int chosen_pair(int i)
+{
+    int at, next;
+    bool up;
+    const Remote *from = pick_chosen(i, &at);
+    if (i + 1 >= pick_count() || pick_chosen(i + 1, &next) != from) return -1;
+    return button_pair(from, at, &up) == next ? next : -1;
+}
+
+// Whether another chosen pair changes the same thing as the i-th, so that both have to say whose they are.
+static bool pair_clashes(int i)
+{
+    int at;
+    const Remote *from = pick_chosen(i, &at);
+    char mine[LABEL_MAX], theirs[LABEL_MAX];
+    Quantity what = pair_stem(button_label(from->kind, from->buttons[at].id), mine);
+    for (int j = 0; j < pick_count(); j++) {
+        int other;
+        const Remote *r = pick_chosen(j, &other);
+        if (j == i || j == i + 1 || chosen_pair(j) < 0) continue;
+        if (pair_stem(button_label(r->kind, r->buttons[other].id), theirs) == what &&
+            (what != Q_OTHER || !strcasecmp(mine, theirs)))
+            return true;
+    }
+    return false;
+}
+
 // What was ticked, in that order. There is no more than a remote holds, so every copy fits.
 static void fill_mix(Remote *r)
 {
     r->count = 0;
     for (int i = 0; i < pick_count(); i++) {
-        int at;
+        int at, other = chosen_pair(i);
         const Remote *from = pick_chosen(i, &at);
-        char name[LABEL_MAX], id[LABEL_MAX + 2];
-        copy_name(r, from, at, name);
-        snprintf(id, sizeof id, "x:%s", name);
-        bool ok = remote_copy(r, id, from, at);
-        assert(ok);
-        (void)ok;
+        char name[LABEL_MAX], second[LABEL_MAX];
+        if (other < 0) {
+            copy_name(r, from, at, name);
+            copy_as(r, name, from, at);
+            continue;
+        }
+        copy_pair_names(r, from, at, other, pair_clashes(i), name, second);
+        copy_as(r, name, from, at);
+        copy_as(r, second, from, other);
+        i++;
     }
+    mix_keys(r);
 }
 
 // ---- changes ----
