@@ -14,6 +14,7 @@ void fake_reset(void);
 void fake_card(bool in);
 void fake_fail(int n, bool forever);
 int fake_calls(void);
+void fake_unreadable(const char *path);
 void fake_real(const char *path, char *out, size_t cap);
 
 #define feed(X, t) learner_feed(&l, (X).us, (X).n, (t))
@@ -601,11 +602,86 @@ static void test_store_damaged(void)
     assert(result.ok && result.damaged == 1 && lib.count == 1 && !strcmp(lib.items[0]->file, B));
     assert(holds(F(A ".txt"), CUT) && holds(S(A ".txt"), NEW));
     assert(store_sync(&lib).ok && holds(S(A ".txt"), NEW));
-    assert(store_restore(&lib).ok && holds(F(A ".txt"), CUT) && holds(S(A ".txt"), NEW) && lib.count == 1);
 
     // even a library entry whose flash file went bad does not replace its backup
     put_file(F(B ".txt"), CUT);
     assert(!store_sync(&lib).backup_failed && holds(S(B ".txt"), OLD));
+    drop(&lib);
+}
+
+// A damaged flash file beside a good backup.
+static void damage(void)
+{
+    fresh();
+    put_file(F(A ".txt"), CUT);
+    put_file(S(A ".txt"), OLD);
+}
+
+static void test_store_repair(void)
+{
+    static Library lib;
+    damage();
+    StoreResult result = reload(&lib);
+    assert(result.damaged == 1 && result.can_restore && !lib.count && holds(F(A ".txt"), CUT));
+    result = store_restore(&lib);
+    assert(result.ok && !result.backup_failed && !result.can_restore && lib.count == 1);
+    assert(holds(F(A ".txt"), OLD) && !has(F(A ".tmp")) && holds(S(A ".txt"), OLD));
+    result = reload(&lib);
+    assert(!result.damaged && lib.count == 1);
+
+    // interrupted anywhere, the remote can still be loaded or restored, with or without a load in between
+    for (int forever = 0; forever < 2; forever++) {
+        for (int load = 0; load < 2; load++) {
+            for (int n = 1;; n++) {
+                drop(&lib);
+                damage();
+                fake_fail(n, forever);
+                store_restore(&lib);
+                bool reached = fake_calls() >= n;
+                fake_fail(0, false);
+                assert(holds(S(A ".txt"), OLD));
+                if (load) reload(&lib);
+                if (!lib.count) assert(store_restore(&lib).ok);
+                assert(lib.count == 1 && holds(F(A ".txt"), OLD));
+                assert(reload(&lib).ok && lib.count == 1);
+                if (!reached) break;
+                assert(n < 100);
+            }
+        }
+    }
+
+    // a flash file that cannot be read is not taken for a damaged one
+    const char *const flash[] = {CUT, NEW};
+    for (int i = 0; i < 2; i++) {
+        drop(&lib);
+        damage();
+        put_file(F(A ".txt"), flash[i]);
+        fake_unreadable(F(A ".txt"));
+        result = store_restore(&lib);
+        assert(!result.ok && !lib.count);
+        assert(holds(F(A ".txt"), flash[i]) && !has(F(A ".tmp")) && holds(S(A ".txt"), OLD));
+        fake_unreadable(NULL);
+    }
+
+    // a flash file that parses is never replaced
+    drop(&lib);
+    damage();
+    put_file(F(A ".txt"), NEW);
+    assert(store_restore(&lib).ok && holds(F(A ".txt"), NEW) && holds(S(A ".txt"), OLD));
+
+    // a complete .tmp beside a damaged .txt is newer than the backup: it is the one put in place
+    drop(&lib);
+    damage();
+    put_file(F(A ".tmp"), NEW);
+    assert(store_restore(&lib).ok && lib.count == 1 && !strcmp(lib.items[0]->name, "New"));
+    assert(holds(F(A ".txt"), NEW) && !has(F(A ".tmp")));
+
+    // without a valid backup a damaged file stays as it is
+    drop(&lib);
+    damage();
+    put_file(S(A ".txt"), CUT);
+    result = store_restore(&lib);
+    assert(result.ok && !result.can_restore && !lib.count && holds(F(A ".txt"), CUT));
     drop(&lib);
 }
 
@@ -855,6 +931,7 @@ int main(void)
     test_store_basics();
     test_store_recovery();
     test_store_damaged();
+    test_store_repair();
     test_store_card();
     test_store_restore();
     test_store_many();

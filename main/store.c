@@ -209,6 +209,48 @@ static bool backup_outside(const Library *lib, const Entry *entries, int count, 
     return false;
 }
 
+static bool in_library(const Library *lib, const char *file)
+{
+    for (int i = 0; i < lib->count; i++)
+        if (!strcmp(lib->items[i]->file, file)) return true;
+    return false;
+}
+
+// What store_restore would put on flash for this entry, read into r: ABSENT when nothing should change.
+// A flash file that parses is left alone; a complete .tmp beside a damaged or missing .txt is finished instead
+// of the backup, being the newer of the two.
+static State restorable(const Entry *e, Remote *r, bool *backup_failed)
+{
+    State txt = read_remote(FLASH, e->file, "txt", r);
+    if (txt == FOUND) return ABSENT;
+    if (txt == FAILED) return FAILED;
+    State tmp = read_remote(FLASH, e->file, "tmp", r);
+    if (tmp == FOUND || tmp == FAILED) return tmp;
+    State backup = read_entry(SD, e, r);
+    if (backup != FAILED) return backup;
+    *backup_failed = true;
+    return ABSENT;
+}
+
+// Puts e's remote on flash, in the same order as a save. scratch is overwritten.
+static bool restore_one(const Entry *e, Remote *scratch, bool *backup_failed)
+{
+    char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN], from[PATH_MAX_LEN];
+    path_of(txt, FLASH, e->file, "txt");
+    path_of(tmp, FLASH, e->file, "tmp");
+    path_of(from, SD, e->file, e->txt ? "txt" : "tmp");
+    State left = read_remote(FLASH, e->file, "tmp", scratch);
+    if (left == FAILED) return false;
+    if (left == FOUND) return remove_file(txt) && kode_file_move(tmp, txt);
+    uint32_t len;
+    State state;
+    uint8_t *data = copy_file(from, &len, &state);
+    if (!data) *backup_failed = true;
+    bool ok = data && remote_parse(scratch, (const char *)data, len) && put(FLASH, e->file, data, len, scratch);
+    free(data);
+    return ok;
+}
+
 void store_new_file(char file[9])
 {
     for (int tries = 0; tries < 16; tries++) {
@@ -317,12 +359,7 @@ StoreResult store_restore(Library *lib)
     StoreResult result = {0};
     if (!card_ready(&result.backup_failed)) return result;
     Remote *spare = calloc(1, sizeof *spare);
-    char *text = malloc(TEXT_MAX);
-    if (!spare || !text) {
-        free(spare);
-        free(text);
-        return result;
-    }
+    if (!spare) return result;
     result.ok = true;
     kode_file_create_folder(FLASH);
     int count;
@@ -330,26 +367,22 @@ StoreResult store_restore(Library *lib)
 
     Library found = {0};
     for (int i = 0; i < count; i++) {
-        char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
-        path_of(txt, FLASH, entries[i].file, "txt");
-        path_of(tmp, FLASH, entries[i].file, "tmp");
-        State a = there(txt), b = there(tmp);
-        if (a == FAILED || b == FAILED) result.ok = false;
-        if (a != ABSENT || b != ABSENT) continue;
+        if (in_library(lib, entries[i].file)) continue;
         if (!spare && !(spare = calloc(1, sizeof *spare))) {
             result.ok = false;
             break;
         }
-        State state = read_entry(SD, &entries[i], spare);
+        State state = restorable(&entries[i], spare, &result.backup_failed);
         if (state == FOUND) insert(&found, REMOTES_MAX - lib->count, &spare);
-        else if (state == FAILED) result.backup_failed = true;
+        else if (state == FAILED) result.ok = false;
     }
     if (!spare) spare = calloc(1, sizeof *spare);
 
     for (int i = 0; i < found.count; i++) {
         Remote *r = found.items[i];
-        size_t len = spare ? remote_format(r, text, TEXT_MAX) : 0;
-        if (len && put(FLASH, r->file, text, (uint32_t)len, spare)) {
+        int at = 0;
+        while (memcmp(entries[at].file, r->file, 8)) at++;
+        if (spare && restore_one(&entries[at], spare, &result.backup_failed)) {
             insert(lib, REMOTES_MAX, &r);
         } else {
             result.ok = false;
@@ -358,7 +391,6 @@ StoreResult store_restore(Library *lib)
     }
     if (spare) result.can_restore = backup_outside(lib, entries, count, spare);
     free(entries);
-    free(text);
     free(spare);
     return result;
 }

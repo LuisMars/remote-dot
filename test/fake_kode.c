@@ -16,6 +16,7 @@
 static char root[64], error[128];
 static bool card = true, power_cut;
 static int calls, fail_at;
+static const char *unreadable;
 
 static int remove_one(const char *path, const struct stat *st, int type, struct FTW *ftw)
 {
@@ -48,6 +49,7 @@ void fake_reset(void)
     card = true;
     power_cut = false;
     calls = fail_at = 0;
+    unreadable = NULL;
 }
 
 void fake_card(bool in) { card = in; }
@@ -61,6 +63,9 @@ void fake_fail(int n, bool forever)
 }
 
 int fake_calls(void) { return calls; }
+
+// Reads of this one file fail; NULL for none.
+void fake_unreadable(const char *path) { unreadable = path; }
 
 static bool fails(const char *why)
 {
@@ -98,6 +103,10 @@ const uint8_t *kode_file_read_bytes(const char *path, uint32_t *len)
     free(buffer);
     buffer = NULL;
     if (!enter(path, real, sizeof real)) return NULL;
+    if (unreadable && !strcmp(path, unreadable)) {
+        fails("the volume is not there or the call failed");
+        return NULL;
+    }
     FILE *f = fopen(real, "rb");
     if (!f) {
         fails("no such file");

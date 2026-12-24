@@ -15,5 +15,5 @@ void store_new_file(char file[9]);             // 8 random lowercase hex digits,
 StoreResult store_load(Library *lib);          // lib starts zeroed; creates the folder, recovers, loads, syncs
 StoreResult store_save(const Remote *r);       // flash, then SD
 StoreResult store_sync(const Library *lib);    // flash to SD where missing or different
-StoreResult store_restore(Library *lib);       // SD to flash, only files not on flash; not ok without a card
+StoreResult store_restore(Library *lib);       // SD to flash, only where flash has no good file; not ok without a card
 StoreResult store_delete(const Remote *r);     // flash and SD
