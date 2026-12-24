@@ -11,6 +11,8 @@
 static const Slot TV_SLOTS[] = {
     {"power", "Power", false, false},         {"input", "Input", false, false},          {"mute", "Mute", false, false},
     {"back", "Back", false, true},           {"up", "Up", true, true},                 {"home", "Home", false, false},
+    {"rewind", "Rewind", true, false},        {"play", "Play/Pause", false, false},     {"forward", "Fast forward", true, false},
+    {"pause", "Pause", false, false},
     {"left", "Left", true, true},            {"ok", "OK", false, true},                {"right", "Right", true, true},
     {"menu", "Menu", false, false},           {"down", "Down", true, true},             {"vol_up", "Volume up", true, false},
     {"vol_down", "Volume down", true, false}, {"ch_up", "Channel up", true, false},      {"ch_down", "Channel down", true, false},
@@ -63,27 +65,35 @@ const Layout LAYOUTS[KIND_COUNT] = {
 #define TALL_H   160   // half a rocker
 #define GRID_COLS  4
 #define GRID_ROWS  3
-#define GROUP_MAX  6
-#define GROUP_IDS  5
+#define GROUP_MAX  10
+#define GROUP_IDS  6
 #define CENTER_ROWS 4
+#define CELL_ROWS  12   // rows while they are being packed
 
-// Volume is a tall column on the left, channel one on the right. The arrows make a cross; everything
-// else (CELLS) makes rows between the columns.
-typedef enum { CELLS, LEFT, RIGHT, PAD } Shape;
+// Volume is a column on the left, channel one on the right. UNDER goes below volume, in its column, and
+// is among the rows without it. The arrows make a cross; everything else (CELLS) makes rows between
+// the columns.
+typedef enum { CELLS, LEFT, RIGHT, UNDER, PAD } Shape;
 typedef struct { uint8_t shape; const char *id[GROUP_IDS]; } Group;
 
-// In priority order: the first to stay on page 1.
+// In priority order: the first to stay on page 1. TV navigation comes last: only teaching draws it, and
+// without it teaching's first page is the remote's own.
 static const Group GROUPS[KIND_COUNT][GROUP_MAX] = {
     [TV] = {
-        {CELLS, {"power", "input", "mute"}},
         {LEFT,  {"vol_up", "vol_down"}},
+        {CELLS, {"power"}},
+        {UNDER, {"mute"}},
+        {CELLS, {"home"}},
+        {CELLS, {"rewind", "play", "forward"}},
+        {CELLS, {"pause"}},
+        {CELLS, {"input"}},
         {RIGHT, {"ch_up", "ch_down"}},
-        {CELLS, {"back", "home"}},
-        {PAD,   {"up", "left", "ok", "right", "down"}},
         {CELLS, {"menu"}},
+        {PAD,   {"up", "left", "ok", "right", "down", "back"}},
     },
     [SOUNDBAR] = {
-        {CELLS, {"power", "input", "mute"}},
+        {CELLS, {"power", "input"}},
+        {UNDER, {"mute"}},
         {LEFT,  {"vol_up", "vol_down"}},
         {RIGHT, {"bass_up", "bass_down"}},
         {CELLS, {"play"}},
@@ -100,12 +110,15 @@ static const Group GROUPS[KIND_COUNT][GROUP_MAX] = {
     },
 };
 
-// The rows between the columns, top to bottom. An arrow is in one only when it has no cross.
-static const char *const CENTER[KIND_COUNT][CENTER_ROWS][GROUP_IDS] = {
-    [TV]       = {{"power", "input"}, {"back", "home"}, {"up", "left", "ok", "right", "down"}, {"mute", "menu"}},
-    [SOUNDBAR] = {{"power", "input"}, {"play"}, {"mute"}},
-    [FAN]      = {{"power", "swing", "timer"}, {"speed_1", "speed_2", "speed_3"}},
-    [LIGHTS]   = {{"on", "off"}, {"warmer", "cooler"}},
+// The rows between the columns, top to bottom. They break and close up to fit, except a whole one (one a
+// kind at most): it never splits, and goes below the first row of the others. An arrow is in one only when it has no cross.
+typedef struct { bool whole; const char *id[GROUP_IDS]; } Row;
+static const Row CENTER[KIND_COUNT][CENTER_ROWS] = {
+    [TV]       = {{false, {"power", "input", "home"}}, {true, {"rewind", "play", "forward"}},
+                  {false, {"pause", "mute", "menu"}}, {false, {"back", "up", "left", "ok", "right", "down"}}},
+    [SOUNDBAR] = {{false, {"power", "input"}}, {false, {"play", "mute"}}},
+    [FAN]      = {{false, {"power", "swing", "timer"}}, {false, {"speed_1", "speed_2", "speed_3"}}},
+    [LIGHTS]   = {{false, {"on", "off"}}, {false, {"warmer", "cooler"}}},
 };
 
 // Where the cross puts its buttons, in thirds. Its corners take Back, Home, Menu and More.
@@ -147,12 +160,13 @@ typedef struct {
 typedef struct {
     const Slot *rocker[2][2];                 // left and right, top to bottom
     int rockers[2];
+    const Slot *under;                        // below the left rocker
     bool cross;
     const Slot *pad[3][3];                    // by row and column
     const Slot *other[GRID_ROWS * GRID_COLS]; // beside the cross, a column of their own
     int others;
-    const Slot *cell[CENTER_ROWS + 1][GRID_COLS];
-    int len[CENTER_ROWS + 1], rows;           // without a cross
+    const Slot *cell[CELL_ROWS][GRID_COLS];
+    int len[CELL_ROWS], rows;                 // without a cross
 } Page;
 
 static unsigned bit_of(Kind kind, const Slot *s) { return 1u << (s - LAYOUTS[kind].slots); }
@@ -209,35 +223,51 @@ static bool arrange(const Learned *have, unsigned mask, bool more, Page *page)
             if (!s) continue;
             on |= bit_of(have->kind, s);
             if (shape == LEFT || shape == RIGHT) page->rocker[shape - LEFT][page->rockers[shape - LEFT]++] = s;
-            if (shape == PAD) arrows++;
+            if (shape == UNDER) page->under = s;
+            if (shape == PAD && IN(CROSS, s->id)) arrows++;
         }
     }
     page->cross = arrows > 1;
+    if (!page->rockers[0]) page->under = NULL;
+    if (page->under) on &= ~bit_of(have->kind, page->under);   // not in the rows too
 
+    int columns = (page->rockers[0] > 0) + (page->rockers[1] > 0);
+    int room = least(3, GRID_COLS - columns);   // cells in a row
+
+    const Slot *whole[GRID_COLS];
+    int wide = 0;   // cells of the whole row
     for (int row = 0; row < CENTER_ROWS; row++) {
         int n = 0;
         for (int i = 0; i < GROUP_IDS; i++) {
             const Slot *s = have->center[row][i];
             if (!s || !(on & bit_of(have->kind, s))) continue;
-            if (!page->cross) {
+            if (page->cross) {
+                const Cell *corner = IN(CORNERS, s->id);
+                if (corner) page->pad[corner->row][corner->col] = s;
+                else if (!IN(CROSS, s->id)) {
+                    if (page->others >= GRID_ROWS * GRID_COLS) return false;
+                    page->other[page->others++] = s;
+                }
+            } else if (CENTER[have->kind][row].whole) {
+                whole[wide++] = s;
+            } else {
+                if (n == room) {
+                    page->len[page->rows++] = n;
+                    n = 0;
+                }
                 page->cell[page->rows][n++] = s;
-                continue;
             }
-            const Cell *corner = IN(CORNERS, s->id);
-            if (corner) page->pad[corner->row][corner->col] = s;
-            else if (!IN(CROSS, s->id)) page->other[page->others++] = s;
         }
         if (n) page->len[page->rows++] = n;
     }
 
-    int columns = (page->rockers[0] > 0) + (page->rockers[1] > 0);
     if (page->cross) {
         for (int g = 0; g < GROUP_MAX; g++)
             for (int i = 0; i < GROUP_IDS; i++) {
                 const Slot *s = have->group[g][i];
                 if (!(mask >> g & 1) || GROUPS[have->kind][g].shape != PAD || !s) continue;
                 const Cell *cell = IN(CROSS, s->id);
-                page->pad[cell->row][cell->col] = s;
+                if (cell) page->pad[cell->row][cell->col] = s;   // Back is a corner
             }
         if (more) page->pad[2][2] = &MORE;
         // no column left for the others: they take the corners the cross has free
@@ -252,21 +282,35 @@ static bool arrange(const Learned *have, unsigned mask, bool more, Page *page)
         return page->others <= GRID_ROWS && columns + cross_columns(page) + (page->others > 0) <= GRID_COLS;
     }
 
-    int room = least(3, GRID_COLS - columns);
     if (more) {
         int widest = 2;   // More may sit beside a button, but does not add a column to the grid
         for (int row = 0; row < page->rows; row++) widest = most(widest, page->len[row]);
-        if (page->rows && page->len[page->rows - 1] < least(room, widest)) page->cell[page->rows - 1][page->len[page->rows - 1]++] = &MORE;
+        int last = page->rows - 1;
+        // one row between the columns is at mid height: More goes below it, to stay at the bottom
+        bool alone = columns && page->rows == 1 && !wide;
+        if (page->rows && !alone && page->len[last] < least(room, widest))
+            page->cell[last][page->len[last]++] = &MORE;
         else {
             page->cell[page->rows][0] = &MORE;
             page->len[page->rows++] = 1;
         }
     }
     // too many rows: join neighbours; when none fit, an earlier free place takes a later cell
-    while (page->rows > GRID_ROWS && (join_rows(page, room) || fill_place(page, room))) {}
+    int limit = GRID_ROWS - (wide > 0);
+    while (page->rows > limit && (join_rows(page, room) || fill_place(page, room))) {}
+    if (page->rows > limit || wide > room) return false;
     for (int row = 0; row < page->rows; row++)
         if (page->len[row] > room) return false;
-    return page->rows <= GRID_ROWS;
+    if (wide) {   // below the first row of the others, unless that one ends with More
+        int at = page->rows && page->cell[0][page->len[0] - 1] != &MORE;
+        for (int row = page->rows++; row > at; row--) {
+            memcpy(page->cell[row], page->cell[row - 1], sizeof page->cell[0]);
+            page->len[row] = page->len[row - 1];
+        }
+        memcpy(page->cell[at], whole, (size_t)wide * sizeof whole[0]);
+        page->len[at] = wide;
+    }
+    return true;
 }
 
 // The slot for a learned id, unless it is left to the keys.
@@ -292,7 +336,7 @@ static int paginate(const Remote *r, int want, bool all, Page *page)
         }
     for (int row = 0; row < CENTER_ROWS; row++)
         for (int i = 0; i < GROUP_IDS; i++) {
-            const char *id = CENTER[r->kind][row][i];
+            const char *id = CENTER[r->kind][row].id[i];
             if (id && learned(r, id)) have.center[row][i] = drawn(r->kind, id, all);
         }
 
@@ -343,12 +387,24 @@ static void put_button(Output *o, const Slot *s, int x, int y, int w, int h)
     o->out[o->n++] = (Placed){s == &MORE ? NULL : s, (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h};
 }
 
-// A rocker fills the height of the content; half of one is a single button in its middle.
-static void put_rocker(Output *o, const Slot *const *s, int n, int x, int w)
+// A rocker fills the height of the content; half of one is a single button in its middle. With under,
+// the column is three equal parts, under in the last, and half a rocker sits in the middle of the other two.
+static void put_left(Output *o, const Page *page, int x, int w)
 {
+    int third = (HEIGHT - 2 * GAP) / 3, n = page->rockers[0];
+    int height = page->under ? HEIGHT - third - GAP : HEIGHT;
+    int h = n < 2 ? TALL_H : page->under ? third : least((HEIGHT - GAP) / 2, TALL_H);
+    for (int i = 0; i < n; i++)
+        put_button(o, page->rocker[0][i], x, n == 2 ? TOP + i * (height - h) : TOP + (height - h) / 2, w, h);
+    if (page->under) put_button(o, page->under, x, BOTTOM - third, w, third);
+}
+
+static void put_right(Output *o, const Page *page, int x, int w)
+{
+    int n = page->rockers[1];
     int h = n == 2 ? least((HEIGHT - GAP) / 2, TALL_H) : TALL_H;
     for (int i = 0; i < n; i++)
-        put_button(o, s[i], x, n == 2 ? TOP + i * (HEIGHT - h) : TOP + (HEIGHT - h) / 2, w, h);
+        put_button(o, page->rocker[1][i], x, n == 2 ? TOP + i * (HEIGHT - h) : TOP + (HEIGHT - h) / 2, w, h);
 }
 
 static int place(const Remote *r, int want, bool all, Placed out[PLACED_MAX])
@@ -384,7 +440,7 @@ static int place(const Remote *r, int want, bool all, Placed out[PLACED_MAX])
 
     Output o = {out, 0};
     if (page.rockers[0]) {
-        put_rocker(&o, page.rocker[0], page.rockers[0], x, w);
+        put_left(&o, &page, x, w);
         x += w + GAP;
     }
     if (page.others) {
@@ -424,7 +480,7 @@ static int place(const Remote *r, int want, bool all, Placed out[PLACED_MAX])
         for (int i = 0; i < n; i++) put_button(&o, page.cell[row][i], left + i * (each + GAP), top, each, tall);
     }
     if (center) x += width + GAP;
-    if (page.rockers[1]) put_rocker(&o, page.rocker[1], page.rockers[1], x, w);
+    if (page.rockers[1]) put_right(&o, &page, x, w);
 
     // More is always the last one
     for (int i = 0; i < o.n - 1; i++)
@@ -440,32 +496,40 @@ static int place(const Remote *r, int want, bool all, Placed out[PLACED_MAX])
 int layout_place(const Remote *r, int page, Placed out[PLACED_MAX]) { return place(r, page, false, out); }
 int layout_place_all(const Remote *r, int page, Placed out[PLACED_MAX]) { return place(r, page, true, out); }
 
-// What a physical key sends: first if learned; otherwise second, if none of the ids in unless is.
-typedef struct { const char *first, *second, *unless; } Send;
+// What a physical key sends: the first learned of these. A later one is used only if nothing in its
+// unless list is learned, so that the D-pad never mixes two kinds.
+typedef struct { const char *id, *unless; } Send;
 
 #define ARROWS " up down left right "
 #define SPEEDS " speed_up speed_down "
+#define CHANNELS " up down left right ch_up ch_down "
 
-static const Send SENDS[KIND_COUNT][K_NONE] = {
+static const Send SENDS[KIND_COUNT][K_NONE][3] = {
     [TV] = {
-        [K_UP] = {"up", "vol_up", ARROWS},        [K_DOWN] = {"down", "vol_down", ARROWS},
-        [K_LEFT] = {"left", "ch_down", ARROWS},   [K_RIGHT] = {"right", "ch_up", ARROWS},
-        [K_ACTION] = {"ok", "power", NULL},       [K_BACK] = {"back", "mute", NULL},
+        [K_UP] = {{"up"}, {"vol_up", ARROWS}},
+        [K_DOWN] = {{"down"}, {"vol_down", ARROWS}},
+        [K_LEFT] = {{"left"}, {"ch_down", ARROWS}, {"rewind", CHANNELS}},
+        [K_RIGHT] = {{"right"}, {"ch_up", ARROWS}, {"forward", CHANNELS}},
+        [K_ACTION] = {{"ok"}, {"power"}},
+        [K_BACK] = {{"back"}, {"mute"}},
     },
     [SOUNDBAR] = {
-        [K_UP] = {"vol_up", NULL, NULL},          [K_DOWN] = {"vol_down", NULL, NULL},
-        [K_LEFT] = {"bass_down", NULL, NULL},     [K_RIGHT] = {"bass_up", NULL, NULL},
-        [K_ACTION] = {"power", "play", NULL},     [K_BACK] = {"mute", "input", NULL},
+        [K_UP] = {{"vol_up"}},       [K_DOWN] = {{"vol_down"}},
+        [K_LEFT] = {{"bass_down"}},  [K_RIGHT] = {{"bass_up"}},
+        [K_ACTION] = {{"power"}, {"play"}},
+        [K_BACK] = {{"mute"}, {"input"}},
     },
     [FAN] = {
-        [K_UP] = {"speed_up", "speed_3", SPEEDS}, [K_DOWN] = {"speed_down", "speed_1", SPEEDS},
-        [K_LEFT] = {"speed_1", NULL, NULL},       [K_RIGHT] = {"speed_3", NULL, NULL},
-        [K_ACTION] = {"power", NULL, NULL},       [K_BACK] = {"swing", "timer", NULL},
+        [K_UP] = {{"speed_up"}, {"speed_3", SPEEDS}},
+        [K_DOWN] = {{"speed_down"}, {"speed_1", SPEEDS}},
+        [K_LEFT] = {{"speed_1"}},    [K_RIGHT] = {{"speed_3"}},
+        [K_ACTION] = {{"power"}},
+        [K_BACK] = {{"swing"}, {"timer"}},
     },
     [LIGHTS] = {
-        [K_UP] = {"brighter", NULL, NULL},        [K_DOWN] = {"dimmer", NULL, NULL},
-        [K_LEFT] = {"warmer", NULL, NULL},        [K_RIGHT] = {"cooler", NULL, NULL},
-        [K_ACTION] = {"on", NULL, NULL},          [K_BACK] = {"off", NULL, NULL},
+        [K_UP] = {{"brighter"}},     [K_DOWN] = {{"dimmer"}},
+        [K_LEFT] = {{"warmer"}},     [K_RIGHT] = {{"cooler"}},
+        [K_ACTION] = {{"on"}},       [K_BACK] = {{"off"}},
     },
 };
 
@@ -483,10 +547,13 @@ static bool any_learned(const Remote *r, const char *list)
 const char *layout_key(const Remote *r, Key key)
 {
     if (key >= K_NONE) return NULL;
-    const Send *send = &SENDS[r->kind][key];
-    if (send->first && learned(r, send->first)) return send->first;
-    if (!send->second || (send->unless && any_learned(r, send->unless))) return NULL;
-    return learned(r, send->second) ? send->second : NULL;
+    for (int i = 0; i < 3; i++) {
+        const Send *send = &SENDS[r->kind][key][i];
+        if (!send->id) break;
+        if (send->unless && any_learned(r, send->unless)) continue;
+        if (learned(r, send->id)) return send->id;
+    }
+    return NULL;
 }
 
 Button *remote_button(Remote *r, const char *id)
