@@ -794,7 +794,7 @@ static void slot_button(int step)
     int rim = lv_obj_get_style_border_width(o, 0);   // a border moves what is inside it
     // above the wave, which is taller when lit
     int under = is_lit || step == t.echo_step ? p->h > 120 ? 48 : 40 : 30;
-    lv_obj_t *front = box(o, -rim, -rim, p->w, p->h - under);
+    lv_obj_t *front = box(o, -rim, -rim, p->w, is_lit || known ? p->h - under : p->h);   // no wave, no room for one
     lv_obj_set_state_trickle(front, true);   // so that icons turn dark with their button
     face(front, t.walk[step].slot);
     if (!is_lit && !known) return;
@@ -932,7 +932,7 @@ static void named_button(void)
     place_wave(t.wave, p, true);
     if (t.echo_step == 0) t.echo_wave = t.wave;
     lv_obj_add_event_cb(t.wave, draw_wave, LV_EVENT_DRAW_MAIN_END, (void *)0);
-    if (t.phase != HOLD) word_button(W_DONE, LOOK_RED, "Cancel", 101, 292, 300, 92);
+    if (t.phase != HOLD) word_button(W_DONE, LOOK_SECOND, "Cancel", 101, 292, 300, 92);
 }
 
 static void finished_screen(void)
@@ -942,7 +942,7 @@ static void finished_screen(void)
     char count[32];
     int n = t.remote->count;
     if (n) snprintf(count, sizeof count, "%d button%s learned", n, n > 1 ? "s" : "");
-    words(n ? count : "No buttons learned", &kui_font_title, skin->text, 251, 114, 420);
+    headline(n ? count : "No buttons learned");
     lv_obj_t *finish = word_button(W_DONE, LOOK_BLUE, "Finish", 63, 164, 184, 120);
     lv_obj_t *add = screen_button(W_ADD, LOOK_KEY, 255, 164, 184, 120);
     icon_word(add, icon(ICON_ADD), "Add button", &kui_font_button);
@@ -980,7 +980,7 @@ static void choose_screen(void)
         lv_obj_t *o = i == OTHER ? screen_button(W_KIND + i, LOOK_KEY, 362, 68, 100, 318)
                                  : screen_button(W_KIND + i, LOOK_KEY, 40 + i % 2 * 161, 68 + i / 2 * 163, 153, 155);
         focusable(o);
-        lv_obj_align(icon_on(o, kind_icon((Kind)i)), LV_ALIGN_CENTER, 0, -22);
+        lv_obj_align(icon_on(o, kind_icon((Kind)i, false)), LV_ALIGN_CENTER, 0, -22);
         lv_obj_align(text(o, LAYOUTS[i].name, &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
         lv_obj_set_state(o, LV_STATE_CHECKED, i == t.choice);
     }
@@ -996,7 +996,7 @@ void teach_build(void)
     case FULL:
         screen_arrow(W_OK);
         line("Add remote", skin->text);
-        words("16 remotes is the limit", &kui_font_name, skin->text, 251, 160, 420);
+        headline("16 remotes is the limit");
         word_button(W_OK, LOOK_BLUE, "OK", 101, 230, 300, 110);
         break;
     case WALK:
@@ -1006,12 +1006,12 @@ void teach_build(void)
     case NO_IR:
         screen_arrow(W_DONE);
         if (t.phase == NO_IR)
-            words("Infrared is not available", &kui_font_title, skin->text, 251, 150, 340);
+            headline("Infrared is not available");
         else {
-            words("Could not save", &kui_font_title, skin->text, 251, 130, 420);
+            headline("Could not save");
             if (t.unsaved) {
                 snprintf(name, sizeof name, "%s is not stored yet", t.walk[t.lit].slot->label);
-                words(name, &kui_font_button, skin->muted, 251, 180, 420);
+                words(name, &kui_font_button, skin->muted, 251, 160, 420);
             }
         }
         word_button(W_RETRY, LOOK_BLUE, "Try again", 101, 236, 300, 120);
@@ -1019,19 +1019,19 @@ void teach_build(void)
     case AIM:
         screen_arrow(W_DONE);
         line(screen_busy() == JOB_SEND ? "Sending..." : test, skin->text);
-        words("Aim the top edge\nat the device", &kui_font_title, skin->text, 251, t.failed ? 112 : 130, 420);
-        if (t.failed) words("Not sent. Try again", &kui_font_button, skin->notice, 251, 172, 360);
+        headline("Aim the top edge\nat the device");
+        if (t.failed) words("Not sent. Try again", &kui_font_button, skin->notice, 251, 184, 360);
         word_button(W_SEND, LOOK_BLUE, "Send test", 101, 200, 300, 92);
-        word_button(W_LATER, LOOK_RED, "Not now", 101, 300, 300, 88);
+        word_button(W_LATER, LOOK_SECOND, "Not now", 101, 300, 300, 88);
         break;
     case ASK:
         screen_arrow(W_DONE);
         line(screen_busy() == JOB_SEND ? "Sending..." : test, skin->text);
-        words("Did it react?", &kui_font_title, skin->text, 251, t.remote->sends > 1 || t.failed ? 100 : 114, 420);
-        if (t.failed) words("Not sent. Try again", &kui_font_button, skin->notice, 251, 140, 360);
-        else if (t.remote->sends > 1) words("Sent 3 times now", &kui_font_button, skin->muted, 251, 140, 360);
+        headline("Did it react?");
+        if (t.failed) words("Not sent. Try again", &kui_font_button, skin->notice, 251, 146, 360);
+        else if (t.remote->sends > 1) words("Sent 3 times now", &kui_font_button, skin->muted, 251, 146, 360);
         word_button(W_YES, LOOK_BLUE, "Yes", 63, 164, 184, 120);
-        word_button(W_NO, LOOK_RED, "No", 255, 164, 184, 120);
+        word_button(W_NO, LOOK_SECOND, "No", 255, 164, 184, 120);
         lv_obj_t *again = screen_button(W_AGAIN, LOOK_KEY, 101, 296, 300, 88);
         lv_obj_align(icon_on(again, icon(ICON_UP)), LV_ALIGN_LEFT_MID, 40, 0);
         lv_obj_align(text(again, "Send again", &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 96, 0);
@@ -1039,9 +1039,9 @@ void teach_build(void)
     case OFFER:
         screen_arrow(W_DONE);
         line(test, skin->text);
-        words("Still no reaction", &kui_font_title, skin->text, 251, 126, 420);
+        headline("Still no reaction");
         word_button(W_RELEARN, LOOK_BLUE, "Learn it again", 101, 200, 300, 92);
-        word_button(W_LATER, LOOK_RED, "Not now", 101, 300, 300, 88);
+        word_button(W_LATER, LOOK_SECOND, "Not now", 101, 300, 300, 88);
         break;
     default: break;
     }

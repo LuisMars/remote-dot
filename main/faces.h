@@ -23,6 +23,8 @@ void choosable(lv_obj_t *o);
 lv_obj_t *text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width);
 // A name the user chose: at most `lines` lines, then an ellipsis. Returns its height.
 int name_text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width, int lines, lv_obj_t **out);
+// What a page says first: always at the same height, in one or two lines.
+void headline(const char *s);
 // Text on the page, centred on (x, y).
 lv_obj_t *words(const char *s, const lv_font_t *font, uint32_t colour, int x, int y, int width);
 // A button's icon or word in its middle.

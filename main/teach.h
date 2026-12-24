@@ -5,7 +5,9 @@
 #include "app.h"
 #include "lvgl.h"
 
-typedef enum { LOOK_KEY, LOOK_SOLID, LOOK_CLEAR, LOOK_BLUE, LOOK_RED, LOOK_ACTION, LOOK_PLATE } Look;   // PLATE: on the cross, clear
+typedef enum { LOOK_KEY, LOOK_SOLID, LOOK_CLEAR, LOOK_BLUE, LOOK_RED, LOOK_ACTION, LOOK_PLATE,
+               LOOK_QUIET, LOOK_SECOND } Look;
+// PLATE: on the cross, clear. QUIET: a key used less. SECOND: the other choice, red at its edge only.
 
 // What teach.c gets from ui.c.
 lv_obj_t *screen_button(int what, Look look, int x, int y, int w, int h);   // a tap calls teach_tap(what)

@@ -19,11 +19,11 @@ static const Named ALONE[] = {
 // And these help, above their word.
 static const Named SLOTS[] = {
     {"input", &input_40},         {"menu", &menu_40},           {"ok", &ok_40},
-    {"vol_up", &volume_40},       {"vol_down", &volume_40},     {"ch_up", &ch_40},          {"ch_down", &ch_40},
-    {"bass_up", &bass_40},        {"bass_down", &bass_40},      {"speed_up", &speed_40},    {"speed_down", &speed_40},
+    {"vol_up", &volume_32},       {"vol_down", &volume_32},     {"ch_up", &ch_32},          {"ch_down", &ch_32},
+    {"bass_up", &bass_32},        {"bass_down", &bass_32},      {"speed_up", &speed_32},    {"speed_down", &speed_32},
     {"speed_1", &speed1_40},      {"speed_2", &speed2_40},      {"speed_3", &speed3_40},
     {"swing", &swing_40},         {"timer", &timer_40},         {"on", &on_40},             {"off", &off_40},
-    {"brighter", &sun_40},        {"dimmer", &sun_40},          {"warmer", &flame_40},      {"cooler", &snow_40},
+    {"brighter", &sun_32},        {"dimmer", &sun_32},          {"warmer", &flame_40},      {"cooler", &snow_40},
 };
 
 // Names people give their own buttons, whatever the case. No brands.
@@ -89,12 +89,13 @@ Dot icon_dot(const char *name)
     return DOT_NONE;
 }
 
-const lv_image_dsc_t *kind_icon(Kind kind)
+const lv_image_dsc_t *kind_icon(Kind kind, bool large)
 {
-    static const lv_image_dsc_t *const icons[KIND_COUNT] = {
-        [TV] = &tv_48, [SOUNDBAR] = &soundbar_48, [FAN] = &fan_48, [LIGHTS] = &bulb_48, [OTHER] = &other_48,
+    static const lv_image_dsc_t *const icons[KIND_COUNT][2] = {
+        [TV] = {&tv_64, &tv_96},       [SOUNDBAR] = {&soundbar_64, &soundbar_96}, [FAN] = {&fan_64, &fan_96},
+        [LIGHTS] = {&bulb_64, &bulb_96}, [OTHER] = {&other_64, &other_96},
     };
-    return icons[kind];
+    return icons[kind][large];
 }
 
 const lv_image_dsc_t *icon(Icon which)
@@ -102,7 +103,7 @@ const lv_image_dsc_t *icon(Icon which)
     static const lv_image_dsc_t *const icons[ICON_COUNT] = {
         [ICON_PLUS] = &plus_48,             [ICON_ADD] = &plus_40,
         [ICON_PLUS_SIGN] = &plus_big_48,    [ICON_MINUS_SIGN] = &minus_big_48,
-        [ICON_PLUS_SMALL] = &plus_small_32, [ICON_MINUS_SMALL] = &minus_small_32,
+        [ICON_MINUS_SMALL] = &minus_small_32,
         [ICON_BACK] = &chevron_30,          [ICON_UP] = &up_48,
         [ICON_EDIT] = &pencil_40,           [ICON_RENAME] = &keyboard_40,
         [ICON_LIST] = &list_40,             [ICON_SD] = &sd_40,

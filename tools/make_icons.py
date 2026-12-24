@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 
 GRID = 48      # the units the drawings are in
 SS = 8         # samples a pixel, each way
-STROKE = 4.0   # the line, in pixels, at every size
+STROKE = 4.0   # the line, in pixels, up to 56 px; a bigger mask has a heavier one to match
 
 
 class Pen:
@@ -25,7 +25,7 @@ class Pen:
         self.k = size * SS / GRID
         self.image = Image.new("L", (size * SS, size * SS), 0)
         self.draw = ImageDraw.Draw(self.image)
-        self.width = STROKE * SS   # in samples, whatever the size
+        self.width = STROKE * SS * max(1, size / 56)   # in samples
 
     def _p(self, p):
         return (p[0] * self.k, p[1] * self.k)
@@ -164,22 +164,17 @@ def back(p):   # the return arrow
     p.line(*([(7, 18), (29, 18)] + arc(29, 29, 11, -90, 90) + [(18, 40)]), w=1.15)
 
 
-def plus_small(p):
-    p.line((10, 24), (38, 24), w=1.9)
-    p.line((24, 10), (24, 38), w=1.9)
-
-
 def minus_small(p):
     p.line((10, 24), (38, 24), w=1.9)
 
 
-def plus_big(p):
-    p.line((8, 24), (40, 24), w=2.0)
-    p.line((24, 8), (24, 40), w=2.0)
+def plus_big(p):   # a rocker's sign, the largest thing on its key
+    p.line((9, 24), (39, 24), w=2.15)
+    p.line((24, 9), (24, 39), w=2.15)
 
 
 def minus_big(p):
-    p.line((8, 24), (40, 24), w=2.0)
+    p.line((9, 24), (39, 24), w=2.15)
 
 
 def plus(p):
@@ -394,22 +389,22 @@ def eject(p):
     p.block(5, 35, 43, 42, 2)
 
 
-def dot(p):   # the ring around a coloured key's disc
-    p.ring(24, 24, 18)
+def dot(p):   # the edge around a coloured key's disc
+    p.ring(24, 24, 20, w=.6)
 
 
-def bluetooth(p):
-    p.line((13, 14), (34, 34), (24, 43), (24, 5), (34, 14), (13, 34))
+def bluetooth(p):   # a small device and its radio waves; not the trademark
+    p.box(6, 8, 24, 40, 5)
+    p.disc(15, 33, 2.5)
+    p.arc(24, 24, 9, -48, 48)
+    p.arc(24, 24, 18, -48, 48)
 
 
-def usb(p):
-    p.line((24, 9), (24, 39))
-    p.poly((24, 3), (29, 11), (19, 11), round_=.6)
-    p.disc(24, 40, 5)
-    p.line((24, 33), (12, 25), (12, 19))
-    p.disc(12, 16, 4.2)
-    p.line((24, 28), (36, 20), (36, 17))
-    p.block(32, 10, 40, 18, 1)
+def usb(p):   # a memory stick; not the trademark
+    p.box(13, 19, 35, 44, 5)
+    p.box(17, 5, 31, 19, 1)
+    p.disc(21.5, 11, 2)
+    p.disc(26.5, 11, 2)
 
 
 def hdmi(p):   # the socket
@@ -533,19 +528,20 @@ def check(p):
     p.line((8, 25), (19, 36), (40, 13), w=1.6)
 
 
-# name: the sizes it is wanted in. 48 for one that stands alone, 40 above a word.
+# name: the sizes it is wanted in. 48 for one that stands alone, 40 above a word, 32 beside a rocker's sign.
 BOTH, ALONE, WORD = (48, 40), (48,), (40,)
+KIND = (96, 64)   # a remote's tile: one or two on Home, or more
 ICONS = [
     (power, BOTH), (mute, BOTH), (home, BOTH), (play, WORD), (pause, BOTH), (play_pause, BOTH), (rewind, BOTH),
     (forward, BOTH), (up, ALONE), (down, ALONE), (left, ALONE), (right, ALONE), (back, BOTH),
-    (plus_small, (32,)), (minus_small, (32,)), (plus_big, ALONE), (minus_big, ALONE), (plus, BOTH),
-    (volume, WORD), (input_, WORD), (menu, WORD), (more, WORD), (swing, WORD), (timer, WORD), (flame, WORD),
-    (snow, WORD), (sun, WORD), (on, WORD), (off, WORD), (ok, WORD), (ch, WORD), (bass, WORD), (speed, WORD),
+    (minus_small, (32,)), (plus_big, ALONE), (minus_big, ALONE), (plus, BOTH),
+    (volume, (32,)), (input_, WORD), (menu, WORD), (more, WORD), (swing, WORD), (timer, WORD), (flame, WORD),
+    (snow, WORD), (sun, (32,)), (on, WORD), (off, WORD), (ok, WORD), (ch, (32,)), (bass, (32,)), (speed, (32,)),
     (speed1, WORD), (speed2, WORD), (speed3, WORD),
     (subtitles, WORD), (guide, WORD), (info, WORD), (settings, WORD), (sleep, WORD), (night, WORD), (search, WORD),
     (record, WORD), (stop, WORD), (next_, WORD), (previous, WORD), (eject, WORD), (dot, WORD), (bluetooth, WORD),
     (usb, WORD), (hdmi, WORD), (picture, WORD), (sound, WORD), (eco, WORD), (dry, WORD), (lock, WORD),
-    (tv, ALONE), (soundbar, ALONE), (fan, ALONE), (bulb, ALONE), (other, ALONE),
+    (tv, KIND), (soundbar, KIND), (fan, KIND), (bulb, KIND), (other, KIND),
     (pencil, WORD), (trash, WORD), (keyboard, WORD), (list_, WORD), (sd, WORD), (palette, WORD),
     (chevron, (30,)), (check, (30,)),
 ]

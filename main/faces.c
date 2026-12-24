@@ -41,6 +41,15 @@ int name_text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width,
     return height;
 }
 
+#define HEADLINE_TOP 88
+
+void headline(const char *s)
+{
+    lv_point_t size;
+    lv_text_get_size(&size, s, &kui_font_title, 0, 0, 420, LV_TEXT_FLAG_NONE);
+    words(s, &kui_font_title, skin->text, SCREEN_W / 2, HEADLINE_TOP + size.y / 2, 420);
+}
+
 lv_obj_t *words(const char *s, const lv_font_t *font, uint32_t colour, int x, int y, int width)
 {
     lv_obj_t *o = text(lv_screen_active(), s, font, width);
@@ -96,7 +105,7 @@ void named_face(lv_obj_t *o, const char *id, const char *name, int width)
     const uint32_t COLOURS[] = {[DOT_RED] = skin->red, [DOT_GREEN] = skin->green, [DOT_YELLOW] = skin->yellow,
                                 [DOT_BLUE] = skin->blue};
     Dot dot = icon_dot(name);
-    if (dot != DOT_NONE) fill(box(picture, 11, 11, 18, 18), COLOURS[dot], LV_RADIUS_CIRCLE);
+    if (dot != DOT_NONE) fill(box(picture, 6, 6, 28, 28), COLOURS[dot], LV_RADIUS_CIRCLE);
 }
 
 // ---- the faces of a remote's buttons ----
@@ -117,8 +126,12 @@ const char *rocker(const char *id, bool *up)
 void square_end(lv_event_t *e)
 {
     lv_obj_t *o = lv_event_get_target(e);
-    lv_area_t a;
-    lv_obj_get_coords(o, &a);
+    lv_area_t a, whole;
+    lv_obj_get_coords(o, &whole);
+    // as it is drawn: smaller while pressed
+    lv_area_increase(&whole, lv_obj_get_style_transform_width(o, LV_PART_MAIN),
+                     lv_obj_get_style_transform_height(o, LV_PART_MAIN));
+    a = whole;
     if (lv_event_get_user_data(e)) a.y1 = (a.y1 + a.y2) / 2;   // the top half squares its bottom
     else a.y2 = (a.y1 + a.y2) / 2;
     lv_draw_rect_dsc_t rect;
@@ -129,8 +142,7 @@ void square_end(lv_event_t *e)
     rect.border_width = lv_obj_get_style_border_width(o, LV_PART_MAIN);
     // the whole button with small corners, seen only where the halves meet
     lv_layer_t *layer = lv_event_get_layer(e);
-    lv_area_t whole, clip = layer->_clip_area;
-    lv_obj_get_coords(o, &whole);
+    lv_area_t clip = layer->_clip_area;
     if (a.y1 > layer->_clip_area.y1) layer->_clip_area.y1 = a.y1;
     if (a.y2 < layer->_clip_area.y2) layer->_clip_area.y2 = a.y2;
     if (layer->_clip_area.y1 <= layer->_clip_area.y2) lv_draw_rect(layer, &rect, &whole);
@@ -138,7 +150,7 @@ void square_end(lv_event_t *e)
 }
 
 #define ICON_WORD_H 68    // the height an icon needs to keep its word under it
-#define ROCKER_TALL 124   // and half a rocker to have its sign under both
+#define ROCKER_TALL 124   // and half a rocker to be spread out
 
 void face(lv_obj_t *o, const Slot *slot)
 {
@@ -147,17 +159,12 @@ void face(lv_obj_t *o, const Slot *slot)
     const lv_image_dsc_t *source = icon_for(slot->id, slot->label, &alone);
     const char *quantity = rocker(slot->id, &up);
     const lv_font_t *font = &kui_font_button;
-    if (quantity && high >= ROCKER_TALL) {
-        offset(icon_on(o, source), 0, -42);
-        offset(text(o, quantity, font, LV_SIZE_CONTENT), 0, -8);
-        offset(icon_on(o, icon(up ? ICON_PLUS_SIGN : ICON_MINUS_SIGN)), 0, 32);
-        return;
-    }
-    if (quantity) {   // the sign beside the icon, and the word under the two where there is room
+    if (quantity) {   // the large sign beside the icon, and the word under the two where there is room
         bool word = high >= ICON_WORD_H;
-        offset(icon_on(o, source), -17, word ? -14 : 0);
-        offset(icon_on(o, icon(up ? ICON_PLUS_SMALL : ICON_MINUS_SMALL)), 21, word ? -14 : 0);
-        if (word) offset(text(o, quantity, font, LV_SIZE_CONTENT), 0, 20);
+        int apart = high >= ROCKER_TALL ? 8 : 0, y = word ? -12 - apart : 0;
+        offset(icon_on(o, source), -21, y);
+        offset(icon_on(o, icon(up ? ICON_PLUS_SIGN : ICON_MINUS_SIGN)), 17, y);
+        if (word) offset(text(o, quantity, font, LV_SIZE_CONTENT), 0, 22 + apart);
         return;
     }
     const char *word = is(slot->id, "warmer") ? "Warm" : is(slot->id, "cooler") ? "Cool"

@@ -25,6 +25,8 @@
 #define CANCEL_MS   1200   // or for a listen to stop, which takes up to a second
 #define ITEMS       (BUTTONS_MAX + 8)
 #define TITLE_X     (ARROW_X + 52)   // right after the arrow's target
+#define SHRINK      3     // how far a button's edges draw in under the finger
+#define EASE_MS     80    // and take to come back
 
 typedef enum { DO_SEND, DO_MORE, DO_HOME, DO_OPEN, DO_ADD, DO_LEARN, DO_RESTORE, DO_EDIT, DO_NEW_BUTTON,
                DO_PAGE, DO_SKINS, DO_SKIN } Action;
@@ -149,6 +151,19 @@ static void listen_to(lv_obj_t *o, int item)
     for (int i = 0; i < 4; i++) lv_obj_add_event_cb(o, touched, codes[i], (void *)(intptr_t)item);
 }
 
+// It draws in at once under the finger, and eases back.
+static void give(lv_obj_t *o)
+{
+    static const lv_style_prop_t size[] = {LV_STYLE_TRANSFORM_WIDTH, LV_STYLE_TRANSFORM_HEIGHT, 0}, none[] = {0};
+    static lv_style_transition_dsc_t back, at_once;
+    lv_style_transition_dsc_init(&back, size, lv_anim_path_ease_out, EASE_MS, 0, NULL);
+    lv_style_transition_dsc_init(&at_once, none, lv_anim_path_linear, 0, 0, NULL);
+    lv_obj_set_style_transform_width(o, -SHRINK, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_height(o, -SHRINK, LV_STATE_PRESSED);
+    lv_obj_set_style_transition(o, &back, 0);
+    lv_obj_set_style_transition(o, &at_once, LV_STATE_PRESSED);
+}
+
 static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int x, int y, int w, int h)
 {
     const struct { uint32_t bg, fg, pressed, pressed_fg; } LOOKS[] = {
@@ -159,6 +174,8 @@ static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int
         [LOOK_BLUE] = {skin->blue, skin->mark_text, skin->blue_pushed, skin->mark_pushed_text},
         [LOOK_RED] = {skin->red, skin->mark_text, skin->red_pushed, skin->mark_pushed_text},
         [LOOK_ACTION] = {skin->action, skin->action_text, skin->pushed, skin->pushed_text},
+        [LOOK_QUIET] = {skin->bg, skin->muted, skin->pushed, skin->pushed_text},
+        [LOOK_SECOND] = {skin->bg, skin->text, skin->red_pushed, skin->mark_pushed_text},
     };
     assert(ui.count < ITEMS);
     lv_obj_t *o = lv_button_create(parent);
@@ -169,15 +186,20 @@ static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int
     lv_obj_set_state_trickle(o, true);   // so that icons turn dark with their button
     fill(o, LOOKS[look].bg, PLACED_RADIUS);
     if (look == LOOK_CLEAR || look == LOOK_PLATE) lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
-    if (look == LOOK_KEY || (skin->outlined && (look == LOOK_SOLID || look == LOOK_ACTION))) {
-        lv_obj_set_style_border_width(o, 2, 0);
-        lv_obj_set_style_border_color(o, lv_color_hex(skin->rim), 0);
-        lv_obj_set_style_border_color(o, lv_color_hex(skin->text), LV_STATE_PRESSED);
+    // Filled keys have their rim in every skin, in their own colour where none is wanted: the same layout in all.
+    bool filled = look == LOOK_SOLID || look == LOOK_ACTION;
+    if (look == LOOK_KEY || look == LOOK_QUIET || look == LOOK_SECOND || filled) {
+        bool bare = filled && !skin->outlined;
+        lv_obj_set_style_border_width(o, look == LOOK_SECOND ? 3 : 2, 0);
+        lv_obj_set_style_border_color(o, lv_color_hex(look == LOOK_SECOND ? skin->red
+                                                      : bare ? LOOKS[look].bg : skin->rim), 0);
+        lv_obj_set_style_border_color(o, lv_color_hex(bare ? LOOKS[look].pressed : skin->text), LV_STATE_PRESSED);
     }
     lv_obj_set_style_bg_color(o, lv_color_hex(LOOKS[look].pressed), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_text_color(o, lv_color_hex(LOOKS[look].fg), 0);
     lv_obj_set_style_text_color(o, lv_color_hex(LOOKS[look].pressed_fg), LV_STATE_PRESSED);
+    give(o);
     listen_to(o, ui.count);
     ui.items[ui.count++] = (Item){.obj = o, .action = action, .arg = arg};
     return o;
@@ -212,6 +234,9 @@ static int find_button(const Remote *r, const char *id)
     return -1;
 }
 
+// Volume, playback and power are what a hand goes to; these step back.
+static bool used_less(const char *id) { return is(id, "input") || is(id, "menu") || is(id, "pause") || is(id, "timer"); }
+
 static void learned_page(const Remote *r)
 {
     Placed p[PLACED_MAX];
@@ -221,7 +246,7 @@ static void learned_page(const Remote *r)
     for (int i = 0; i < n; i++) {
         const Slot *slot = p[i].slot;
         if (!slot) {
-            more_face(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, p[i].x, p[i].y, p[i].w, p[i].h));
+            more_face(button(lv_screen_active(), DO_MORE, 0, LOOK_QUIET, p[i].x, p[i].y, p[i].w, p[i].h));
             continue;
         }
         const char *id = slot->id;
@@ -229,7 +254,7 @@ static void learned_page(const Remote *r)
         const char *quantity = rocker(id, &up);
         bool half = quantity != NULL;
         Look look = blue && is(blue, id) ? LOOK_BLUE : red && is(red, id) ? LOOK_RED
-                  : on_pad ? LOOK_PLATE : half ? LOOK_SOLID : LOOK_KEY;
+                  : on_pad ? LOOK_PLATE : half ? LOOK_SOLID : used_less(id) ? LOOK_QUIET : LOOK_KEY;
         int b = find_button(r, id);
         lv_obj_t *o = button(lv_screen_active(), DO_SEND, b, look, p[i].x, p[i].y, p[i].w, p[i].h);
         ui.items[ui.count - 1].repeats = slot->repeats;
@@ -256,7 +281,7 @@ static void keys_only_page(const Remote *r)
 {
     words("Use the D-pad", &kui_font_title, skin->text, SCREEN_W / 2, 180, 340);
     if (page_count(r) > 1)
-        more_face(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 156, 268, 190, 116));
+        more_face(button(lv_screen_active(), DO_MORE, 0, LOOK_QUIET, 156, 268, 190, 116));
 }
 
 // What blue and red send that the page does not show, beside the real buttons: blue left of red, or above
@@ -359,17 +384,22 @@ static void grid_page(const Remote *r)
     bool more = page_count(r) > 1;   // beside the grid, where Home has Add
     int width = more ? 155 : 205;
     lv_obj_t *column = list(42, 2 * width + 8);
-    int shown = 0;
+    // a few buttons fill the page between them; more are a list
+    int tiles = 1, shown = 0;
+    for (int i = 0; i < r->count; i++) tiles += !strncmp(r->buttons[i].id, "x:", 2);
+    int high = tiles <= 2 ? 200 : tiles <= 4 ? 155 : 96, top = tiles <= 2 ? (LIST_END - LIST_Y - high) / 2 : 0;
     for (int i = 0; i < r->count; i++) {
         const char *id = r->buttons[i].id;
         if (strncmp(id, "x:", 2)) continue;
-        lv_obj_t *o = button(column, DO_SEND, i, LOOK_KEY, shown % 2 * (width + 8), shown / 2 * 104, width, 96);
+        lv_obj_t *o = button(column, DO_SEND, i, LOOK_KEY, shown % 2 * (width + 8), top + shown / 2 * (high + 8),
+                             width, high);
         choosable(o);
         named_face(o, id, id + 2, width);
         shown++;
     }
     // and the tile that adds one
-    lv_obj_t *add = button(column, DO_NEW_BUTTON, 0, LOOK_CLEAR, shown % 2 * (width + 8), shown / 2 * 104, width, 96);
+    lv_obj_t *add = button(column, DO_NEW_BUTTON, 0, LOOK_CLEAR, shown % 2 * (width + 8), top + shown / 2 * (high + 8),
+                           width, high);
     lv_obj_set_style_border_width(add, 2, 0);
     lv_obj_set_style_border_color(add, lv_color_hex(skin->rim), 0);
     lv_obj_set_style_border_color(add, lv_color_hex(skin->text), LV_STATE_PRESSED);
@@ -382,7 +412,7 @@ static void grid_page(const Remote *r)
     lv_obj_update_layout(column);
     lv_obj_scroll_to_view(chosen, LV_ANIM_OFF);
     if (!more) return;
-    lv_obj_t *next = button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 368, LIST_Y, 92, LIST_END - LIST_Y);
+    lv_obj_t *next = button(lv_screen_active(), DO_MORE, 0, LOOK_QUIET, 368, LIST_Y, 92, LIST_END - LIST_Y);
     lv_obj_set_style_radius(next, 32, 0);
     more_face(next);
 }
@@ -410,7 +440,7 @@ static void remote_screen(void)
     title(r->name, start <= LEGEND_END ? start - 8 : TITLE_END);
 
     if (!r->count) {
-        words("No buttons yet", &kui_font_title, skin->text, 251, 108, 340);
+        headline("No buttons yet");
         bool own = r->kind == OTHER;   // no layout to learn: its buttons are named
         put_word(button(lv_screen_active(), own ? DO_NEW_BUTTON : DO_LEARN, 0, LOOK_ACTION, 101, 148, 300, 136),
                  own ? "Add button" : "Learn buttons", &kui_font_name);
@@ -425,11 +455,14 @@ static void tile(lv_obj_t *column, int i, int width, int height)
     const Remote *r = ui.library.items[i];
     lv_obj_t *o = button(column, DO_OPEN, i, LOOK_KEY, i % 2 * (width + 8), i / 2 * (height + 8), width, height);
     focusable(o);
-    lv_obj_t *picture = icon_on(o, kind_icon(r->kind)), *name;
-    int h = name_text(o, r->name, &kui_font_button, width - 20, 2, &name);
-    int tall = 48 + 6 + h;
-    lv_obj_align(picture, LV_ALIGN_TOP_MID, 0, (height - 4 - tall) / 2);
-    lv_obj_align(name, LV_ALIGN_TOP_MID, 0, (height - 4 - tall) / 2 + 54);
+    bool large = height >= 200;
+    const lv_image_dsc_t *source = kind_icon(r->kind, large);
+    lv_obj_t *picture = icon_on(o, source), *name;
+    int h = name_text(o, r->name, large ? &kui_font_name : &kui_font_button, width - 20, 2, &name);
+    int icon_high = (int)source->header.h, under = icon_high + (large ? 14 : 6);
+    int from = (height - 4 - under - h) / 2;
+    lv_obj_align(picture, LV_ALIGN_TOP_MID, 0, from);
+    lv_obj_align(name, LV_ALIGN_TOP_MID, 0, from + under);
 }
 
 // What went wrong with the storage, and what to do about it; NULL when nothing did.

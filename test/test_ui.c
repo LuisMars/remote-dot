@@ -398,6 +398,27 @@ static void usable_pressed(const char *screen)
     for (int i = 0; i < n; i++) lv_obj_set_state(buttons[i], LV_STATE_PRESSED, false);
 }
 
+// Where everything is. A tile of the skin page has its tick only in one skin, so its inside is left out.
+typedef struct { lv_area_t at[OBJECTS]; int n; } Places;
+
+static void places(lv_obj_t *o, Places *out);
+
+// Draws the screen again with the clock stopped, so that nothing but the skin differs.
+static void redraw(void)
+{
+    screen_changed();
+    ui_tick();
+    lv_obj_update_layout(lv_screen_active());
+}
+
+static void places(lv_obj_t *o, Places *out)
+{
+    assert(out->n < OBJECTS);
+    lv_obj_get_coords(o, &out->at[out->n++]);
+    if (lv_obj_has_state(o, SKIN_TILE)) return;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) places(lv_obj_get_child(o, (int32_t)i), out);
+}
+
 // The same screen drawn again in each of the other skins, normal and pressed. In a child process, so that
 // the test carries on from a screen nobody rebuilt. keep: a screenshot of each, as name-Skin.
 static void in_every_skin(const char *screen, bool keep)
@@ -406,13 +427,21 @@ static void in_every_skin(const char *screen, bool keep)
     assert(child >= 0);
     if (!child) {
         const Skin *mine = skin;
+        static Places first, now;
+        redraw();   // drawn afresh, so that all five are compared alike
+        places(lv_screen_active(), &first);
         for (int i = 0; i < SKIN_COUNT; i++) {
             if (&SKINS[i] == mine) continue;
             skin_use(i);
-            screen_changed();
-            run(20);
+            redraw();
             char name[96];
             snprintf(name, sizeof name, "%s-%s", screen, skin->name);
+            now.n = 0;
+            places(lv_screen_active(), &now);
+            if (now.n != first.n || lv_memcmp(now.at, first.at, (size_t)now.n * sizeof now.at[0])) {
+                printf("%s: things are not where they are in %s\n", name, mine->name);
+                _exit(1);
+            }
             check(name);
             if (keep) capture(name);
             usable_pressed(name);
@@ -1044,6 +1073,14 @@ static void test_home(void)
     boot((StoreResult){.ok = true, .can_restore = true}, 4, four);
     assert(!says("Restore"));
     shot("home");
+
+    Remote *one[] = {make(TV, "TV", NULL)};
+    boot(FINE, 1, one);
+    shot("home_one");
+
+    Remote *three[] = {make(TV, "TV", NULL), make(SOUNDBAR, "Soundbar", NULL), make(FAN, "Fan", NULL)};
+    boot(FINE, 3, three);
+    shot("home_three");
 
     Remote *two[] = {make(TV, "TV", NULL), make(OTHER, "Projector", "x:Power")};
     boot(FINE, 2, two);
@@ -3160,13 +3197,13 @@ static void test_icons(void)
     for (int k = 0; k < KIND_COUNT; k++)
         for (int i = 0; i < LAYOUTS[k].count; i++) {
             const Slot *slot = &LAYOUTS[k].slots[i];
-            bool alone, expected = false;
+            bool alone, up, expected = false;
             for (size_t u = 0; u < sizeof universal / sizeof universal[0]; u++)
                 expected |= !strcmp(slot->id, universal[u]);
             const lv_image_dsc_t *icon = icon_for(slot->id, slot->label, &alone);
             if (!icon) printf("no icon for %s\n", slot->id);
             assert(icon && alone == expected);
-            assert((int)icon->header.w == (alone ? 48 : 40));
+            assert((int)icon->header.w == (alone ? 48 : rocker(slot->id, &up) ? 32 : 40));
         }
     static const char *const names[] = {
         "Subtitles", "CC", "Guide", "Info", "Settings", "Sleep", "Search", "Record", "Stop", "Next", "Previous",
@@ -3198,6 +3235,66 @@ static void test_icon_screens(void)
     shot("named_icons");
     for (int i = 0; i < 4; i++) key(K_DOWN);
     shot("named_icons_scrolled");
+}
+
+// ---- Polish ----
+
+static lv_obj_t *button_of(const char *label) { return lv_obj_get_parent(find_label(lv_screen_active(), label)); }
+
+// The widest mask on a button, and how many it has.
+static int biggest_icon(lv_obj_t *o, int *count)
+{
+    int most = 0;
+    *count = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *child = lv_obj_get_child(o, (int32_t)i);
+        if (!lv_obj_check_type(child, &lv_image_class)) continue;
+        (*count)++;
+        lv_obj_update_layout(child);
+        if (lv_obj_get_width(child) > most) most = lv_obj_get_width(child);
+    }
+    return most;
+}
+
+static void test_polish(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    int icons;
+    // a tile with few neighbours is told at a glance
+    assert(biggest_icon(button_of("TV"), &icons) == 96);
+    tap_text("TV");
+
+    // both halves of a rocker: the icon, and a sign that is bigger than it, over the word
+    Spot vol = spot(r, 0, "vol_up");
+    assert(biggest_icon(vol.obj, &icons) == 48 && icons == 2 && find_label(vol.obj, "Vol"));
+
+    // the keys used less step back; the ones used most do not
+    Spot input = spot(r, 0, "input"), power = spot(r, 0, "power");
+    assert(is_colour(input.obj, skin->bg) && is_colour(power.obj, skin->key));
+    assert(lv_color_eq(lv_obj_get_style_text_color(input.obj, 0), lv_color_hex(skin->muted)));
+
+    // a key gives way under the finger
+    assert(!lv_obj_get_style_transform_width(power.obj, 0));
+    lv_obj_set_state(power.obj, LV_STATE_PRESSED, true);
+    assert(lv_obj_get_style_transform_width(power.obj, 0) < 0 && lv_obj_get_style_transform_height(power.obj, 0) < 0);
+    lv_obj_set_state(power.obj, LV_STATE_PRESSED, false);
+
+    // one or two named buttons are large
+    Remote *lamp = make(OTHER, "Lamp", "x:Power x:Red");
+    boot(FINE, 1, &lamp);
+    tap_text("Lamp");
+    assert(lv_obj_get_height(button_of("Red")) >= 150);
+
+    // a second choice is red at its edge only, so that the main one wins
+    add("TV", 0, NULL);
+    press(1, true);
+    saved(true);
+    assert(says("Not now"));
+    lv_obj_t *later = button_of("Not now");
+    assert(is_colour(later, skin->bg) &&
+           lv_color_eq(lv_obj_get_style_border_color(later, 0), lv_color_hex(skin->red)));
+    assert(is_colour(button_of("Send test"), skin->blue));
 }
 
 // ---- Skins ----
@@ -3462,6 +3559,7 @@ int main(int argc, char **argv)
 
     test_icons();
     test_icon_screens();
+    test_polish();
     test_skins();
     test_skin_page();
     test_skin_switching();

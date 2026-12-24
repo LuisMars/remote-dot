@@ -620,7 +620,7 @@ static void confirm_screen(void)
     char question[96];
     if (*e.id) snprintf(question, sizeof question, "Delete %s?", label_of(e.remote, e.id));
     else snprintf(question, sizeof question, "Delete %s and its SD backup?", e.remote->name);
-    words(question, &kui_font_title, skin->text, SCREEN_W / 2, 146, 400);
+    headline(question);
 }
 
 void edit_build(void)
@@ -638,8 +638,8 @@ void edit_build(void)
     if (e.state == RESULT) {   // OK is the way on
         // no arrow here, so the title is in the middle
         words(e.op == OP_DELETE ? "Delete remote" : "Restore from SD", &kui_font_name, skin->text, SCREEN_W / 2, ARROW_Y, 270);
-        words(e.result, &kui_font_name, skin->text, 251, e.note ? 120 : 160, 420);
-        if (e.note) words(e.note, &kui_font_button, skin->notice, 251, 184, 320);
+        headline(e.result);
+        if (e.note) words(e.note, &kui_font_button, skin->notice, 251, 200, 320);
         put_word(screen_button(E_OK, LOOK_BLUE, 101, 246, 300, 110), "OK", &kui_font_name);
         return;
     }
@@ -653,11 +653,11 @@ void edit_build(void)
         red_rim(row(NULL, E_REMOVE, ICON_TRASH, "Delete", 284, 96, e.row == 2));
     } else if (e.state == CONFIRM) confirm_screen();
     else if (e.state == FAILED) {
-        words(e.op == OP_DELETE ? "Could not delete" : "Could not save", &kui_font_title, skin->text, 251, 150, 420);
+        headline(e.op == OP_DELETE ? "Could not delete" : "Could not save");
         put_word(screen_button(E_RETRY, LOOK_BLUE, 101, 236, 300, 120), "Try again", &kui_font_name);
     } else {   // FULL
         title("Add button");
-        words("No room for more buttons", &kui_font_name, skin->text, 251, 160, 420);
+        headline("No room for more buttons");
         put_word(screen_button(E_OK, LOOK_BLUE, 101, 230, 300, 110), "OK", &kui_font_name);
     }
 }
