@@ -213,14 +213,12 @@ static void ask_link(void)
     radio_up_request();
 }
 
-// Before a job that writes to the card, which would pass it by as if there were none.
-static void wait_for_card(void)
-{
-    while (card_to_wait(&card, kode_file_exists("sd"), LINK_MS, kode_uptime_ms())) kode_delay(LOOK_MS);
-}
-
 static bool given_up(void) { return atomic_load(&cancelled); }
 static const Link LINK = {ir_ready, ask_link, given_up, kode_uptime_ms, kode_delay};
+
+// Before a job that writes to the card, which would pass it by as if there were none.
+static bool card_there(void) { return kode_file_exists("sd"); }
+static void wait_for_card(void) { card_wait(&card, card_there, &LINK, LINK_MS, LOOK_MS); }
 
 // Windows follow one another at once: a press between two would be lost.
 static void listen(Answer *a)
@@ -330,7 +328,7 @@ static bool panel_sleep(bool off) { return kode_sys_screen_sleep(off) == KODE_OK
 static bool panel_brightness(uint8_t pct) { return kode_sys_screen_brightness(pct) == KODE_OK; }
 static void panel_dark(void) { feel(FEEL_IDLE); }
 static void panel_key(int key, bool pressed) { ui_key((Key)key, pressed); }
-static const Panel PANEL = {panel_sleep, panel_brightness, panel_dark, panel_key};
+static const Panel PANEL = {panel_sleep, panel_brightness, panel_dark, panel_key, ui_on_remote};
 
 static void used(Use use) { saver_use(&saver, use, lv_tick_get()); }
 

@@ -43,4 +43,5 @@ void ui_tag(const char *tag);  // an NFC tag came near
 // For saving the screen.
 bool ui_working(void);                 // a signal is going out, a button is held or something is being saved
 bool ui_teaching(void);                // waiting for a remote or a tag
+bool ui_on_remote(void);               // a remote's page is shown
 void ui_skin(int index);    // in use at once, and stored when the worker is free

@@ -1035,6 +1035,8 @@ bool ui_working(void)
            ui.busy == JOB_RESTORE || ui.busy == JOB_LOAD;
 }
 
+bool ui_on_remote(void) { return on_remote(); }
+
 bool ui_teaching(void) { return teach_on() || (edit_on() && edit_awaits_tag()); }
 
 void ui_key(Key key, bool pressed)

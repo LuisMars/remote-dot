@@ -920,7 +920,9 @@ static bool fake_sleep(bool off) { note("sleep", off); return !refuse; }
 static bool fake_brightness(uint8_t pct) { note("bright", pct); return !refuse; }
 static void fake_dark(void) { note("dark", 0); }
 static void fake_ui_key(int key, bool pressed) { note(pressed ? "press" : "release", key); }
-static const Panel FAKE = {fake_sleep, fake_brightness, fake_dark, fake_ui_key};
+static bool remote_shown = true;
+static bool fake_on_remote(void) { return remote_shown; }
+static const Panel FAKE = {fake_sleep, fake_brightness, fake_dark, fake_ui_key, fake_on_remote};
 
 static bool said(const char *want)
 {
@@ -1038,6 +1040,26 @@ static void test_saver(void)
     saver_step(&s, false, false, 101000);
     assert(said("sleep0 bright80 "));
     assert(saver_touch(&s, true, 101100) && saver_touch(&s, false, 101200));
+
+    // with the panel off and no remote's page shown, a button only wakes: nobody can see what it would do
+    saver_start(&s, &FAKE, 80, 0);
+    saver_step(&s, false, false, DIM_AFTER_MS);
+    saver_step(&s, false, false, OFF_AFTER_MS);
+    *did = 0;
+    remote_shown = false;
+    saver_key(&s, 4, true, 100000);
+    assert(said("sleep0 "));
+    saver_key(&s, 4, false, 100100);
+    assert(said("release4 "));
+    saver_key(&s, 4, true, 100200);   // lit now, so it acts
+    assert(said("press4 bright80 "));
+    saver_key(&s, 4, false, 100300);
+    // dimmed it can be seen
+    saver_step(&s, false, false, 100300 + DIM_AFTER_MS);
+    *did = 0;
+    saver_key(&s, 4, true, 200000);
+    assert(said("press4 bright80 "));
+    remote_shown = true;
 
     // a level under the lowest is not asked for
     saver_start(&s, &FAKE, 10, 0);
@@ -2180,6 +2202,24 @@ static uint32_t fake_now(void) { return link_now; }
 static void fake_pause(uint32_t ms) { link_now += ms; }
 static const Link LINK = {fake_ready, fake_ask, fake_stop, fake_now, fake_pause};
 
+static bool card_there(void) { return link_now >= link_up_at; }
+
+static void test_card_wait(void)
+{
+    CardAway c = {0};
+    link_now = 100, link_up_at = 0;
+    card_wait(&c, card_there, &LINK, 15000, 100);   // nothing was asked: no waiting
+    assert(link_now == 100);
+    card_asked(&c, true, link_now);
+    link_up_at = 3000;
+    card_wait(&c, card_there, &LINK, 15000, 100);
+    assert(link_now == 3000);
+    card_asked(&c, true, link_now);
+    link_up_at = UINT32_MAX;
+    card_wait(&c, card_there, &LINK, 15000, 100);
+    assert(link_now == 18000);
+}
+
 static void test_link_wait(void)
 {
     // there already: nothing is asked
@@ -2878,6 +2918,7 @@ int main(void)
     test_store_failures();
     test_link_wait();
     test_card_away();
+    test_card_wait();
     test_refused();
     test_store_leftovers();
     test_store_faults();

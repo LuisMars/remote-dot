@@ -41,6 +41,9 @@ void card_asked(CardAway *c, bool there, uint32_t now_ms);   // as the link is a
 // Whether a job that writes to the card is to wait: the one that was there is not back yet.
 bool card_to_wait(CardAway *c, bool there, uint32_t limit_ms, uint32_t now_ms);
 
+// Waits for it, looking every step_ms, on link's clock.
+void card_wait(CardAway *c, bool (*there)(void), const Link *link, uint32_t limit_ms, uint32_t step_ms);
+
 // One request at a time. Zero to start. gone: there is no such hardware.
 typedef struct { bool asked, gone; uint32_t at_ms; } Pace;
 

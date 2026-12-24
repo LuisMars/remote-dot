@@ -50,3 +50,8 @@ bool card_to_wait(CardAway *c, bool there, uint32_t limit_ms, uint32_t now_ms)
     if (c->had && (there || now_ms - c->since >= limit_ms)) c->had = false;
     return c->had;
 }
+
+void card_wait(CardAway *c, bool (*there)(void), const Link *link, uint32_t limit_ms, uint32_t step_ms)
+{
+    while (card_to_wait(c, there(), limit_ms, link->now())) link->pause(step_ms);
+}

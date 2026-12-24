@@ -31,6 +31,7 @@ typedef struct {
     bool (*brightness)(uint8_t percent);   // never stored
     void (*dark)(void);                  // the screen is going off
     void (*key)(int key, bool pressed);  // a physical button, for the UI
+    bool (*on_remote)(void);             // the UI shows a remote's page, where a button does no more than send
 } Panel;
 
 // The screen as it is asked to be, and what is being held. Set up with saver_start.

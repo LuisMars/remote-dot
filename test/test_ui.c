@@ -4,6 +4,7 @@
 #include "faces.h"
 #include "icons.h"
 #include "pick.h"
+#include "rest.h"
 #include "skin.h"
 #include "teach.h"
 #include "typing.h"
@@ -4647,6 +4648,52 @@ static void test_tag_states(void)
     }
 }
 
+static bool wake_sleep(bool off) { (void)off; return true; }
+static bool wake_brightness(uint8_t pct) { (void)pct; return true; }
+static void wake_dark(void) {}
+static void wake_key(int which, bool pressed) { ui_key((Key)which, pressed), run(10); }
+static const Panel WAKE = {wake_sleep, wake_brightness, wake_dark, wake_key, ui_on_remote};
+
+// Blue on a panel that is off, as the device hands it on.
+static void blue_in_the_dark(void)
+{
+    static Saver saver;
+    saver_start(&saver, &WAKE, 100, 0);
+    saver_step(&saver, false, false, DIM_AFTER_MS);
+    saver_step(&saver, false, false, OFF_AFTER_MS);
+    assert(saver.off);
+    saver_key(&saver, K_ACTION, true, OFF_AFTER_MS + 100);
+    saver_key(&saver, K_ACTION, false, OFF_AFTER_MS + 200);
+    assert(!saver.off);
+}
+
+// A button that wakes a dark screen answers no question and chooses nothing: only a remote's page sends.
+static void test_wake_answers_nothing(void)
+{
+    static char before[4096], after[4096];
+    for (size_t i = 0; i < sizeof STATES / sizeof STATES[0]; i++) {
+        boot_tagged();
+        if (STATES[i].reach) STATES[i].reach();
+        if (ui_on_remote()) continue;
+        key(K_RIGHT);   // onto Delete, Unlink or whatever is there
+        *before = *after = 0;
+        labels(lv_screen_active(), before, sizeof before);
+        int had = jobs;
+        blue_in_the_dark();
+        labels(lv_screen_active(), after, sizeof after);
+        if (strcmp(before, after) || jobs != had) {
+            printf("%s: was %s\n  now %s\n", STATES[i].name, before, after);
+            assert(0);
+        }
+    }
+    // on a remote's page it sends, lit or not
+    boot_tagged();
+    open_tv();
+    int had = jobs;
+    blue_in_the_dark();
+    assert(jobs == had + 1 && last.kind == JOB_SEND);
+}
+
 // The two that wedged and crashed, step by step.
 static void test_tag_over_changes(void)
 {
@@ -5577,6 +5624,168 @@ static void test_working(void)
     assert(!says("Not sent"));
 }
 
+// ---- Pairs ----
+
+// The example to look hard at: two volumes, a channel, two Powers, a film service and a lamp's light.
+#define SOFA "x:TV_Volume_up x:TV_Volume_down x:Soundbar_Volume_up x:Soundbar_Volume_down x:Channel_up " \
+             "x:Channel_down x:Power x:Soundbar_Power x:Netflix x:Brighter x:Dimmer"
+
+// The button of a named one on the page shown, scrolled into view: the items are in the grid's order.
+static lv_obj_t *grid_tile(const Remote *r, const char *id)
+{
+    GridCell cell[BUTTONS_MAX + 1];
+    int n = grid_cells(r, cell);
+    lv_obj_t *column = NULL;
+    for (uint32_t i = 0; !column && i < lv_obj_get_child_count(lv_screen_active()); i++) {
+        lv_obj_t *o = lv_obj_get_child(lv_screen_active(), (int32_t)i);
+        if (lv_obj_is_scrollable(o)) column = o;
+    }
+    assert(column);
+    for (int i = 0; i < n; i++) {
+        if (cell[i].at < 0 ? id != NULL : !id || strcmp(r->buttons[cell[i].at].id, id)) continue;
+        lv_obj_t *o = lv_obj_get_child(column, i);
+        lv_obj_scroll_to_view(o, LV_ANIM_OFF);
+        lv_obj_update_layout(column);
+        return o;
+    }
+    printf("no tile %s\n", id ? id : "add");
+    assert(0);
+    return NULL;
+}
+
+// from_top: pixels below the tile's top, or above its bottom when negative.
+static void tap_tile_at(const Remote *r, const char *id, int from_top)
+{
+    lv_obj_t *o = grid_tile(r, id);
+    run(20);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    tap((a.x1 + a.x2) / 2, from_top < 0 ? a.y2 + from_top : a.y1 + from_top);
+}
+
+static bool chosen_tile(const Remote *r, const char *id) { return lv_obj_has_state(grid_tile(r, id), LV_STATE_CHECKED); }
+
+// What a half says between + and -, or NULL for an icon.
+static const char *middle_word(const Remote *r, const char *id)
+{
+    lv_obj_t *small = small_sign(grid_tile(r, id));
+    assert(small);
+    return lv_obj_check_type(small, &lv_label_class) ? lv_label_get_text(small) : NULL;
+}
+
+static void test_pair_grid(void)
+{
+    Remote *r = make(OTHER, "Sofa", SOFA);
+    boot(FINE, 1, &r);
+    tap_text("Sofa");
+    // each pair is one shape, + above, and each half sends its own, to the edges
+    static const char *const pairs[][2] = {{"x:TV Volume up", "x:TV Volume down"},
+                                           {"x:Soundbar Volume up", "x:Soundbar Volume down"},
+                                           {"x:Channel up", "x:Channel down"}, {"x:Brighter", "x:Dimmer"}};
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *up = grid_tile(r, pairs[i][0]), *down = grid_tile(r, pairs[i][1]);
+        lv_area_t a, b, top, bottom;
+        lv_obj_get_coords(up, &a);
+        lv_obj_get_coords(down, &b);
+        assert(a.x1 == b.x1 && b.y1 == a.y2 + 1);
+        lv_obj_get_coords(lv_obj_get_child(up, 0), &top);
+        lv_obj_get_coords(lv_obj_get_child(down, 0), &bottom);
+        assert(!lv_memcmp(&top, &bottom, sizeof top) && top.y1 == a.y1 && top.y2 == b.y2);
+        assert(find_image(up, icon(ICON_PLUS_SIGN)) && find_image(down, icon(ICON_MINUS_SIGN)));
+        jobs = 0;
+        tap_tile_at(r, pairs[i][0], -1);
+        assert(jobs == 1 && last.signal == signal_of(r, pairs[i][0]));
+        answer(true);
+        tap_tile_at(r, pairs[i][1], 1);
+        assert(jobs == 2 && last.signal == signal_of(r, pairs[i][1]));
+        answer(true);
+    }
+    // the sign between: two volumes say whose they are
+    assert(!strcmp(middle_word(r, "x:TV Volume up"), "TV"));
+    assert(!strcmp(middle_word(r, "x:Soundbar Volume up"), "Soundbar"));
+    assert(!strcmp(middle_word(r, "x:Channel up"), "CH") && !middle_word(r, "x:Brighter"));
+    shot("pairs_grid");
+    lv_obj_scroll_to_view(grid_tile(r, NULL), LV_ANIM_OFF);
+    shot("pairs_grid_end");
+
+    // the D-pad reaches every cell, each half by itself, and blue holds what it is on
+    r = make(OTHER, "Sofa", SOFA);
+    boot(FINE, 1, &r);
+    tap_text("Sofa");
+    GridCell cell[BUTTONS_MAX + 1];
+    int n = grid_cells(r, cell);
+    for (int i = 1; i < n; i++) {
+        key(K_RIGHT);
+        assert(chosen_tile(r, cell[i].at < 0 ? NULL : r->buttons[cell[i].at].id));
+    }
+    for (int i = n - 2; i >= 0; i--) key(K_LEFT);
+    key(K_DOWN);   // the - of the first pair, straight below
+    assert(chosen_tile(r, "x:TV Volume down"));
+    jobs = 0;
+    ui_key(K_ACTION, true);
+    run(200);
+    answer(true);
+    assert(jobs == 2 && last.signal == signal_of(r, "x:TV Volume down"));
+    ui_key(K_ACTION, false);
+    answer(true);
+    key(K_UP);
+    assert(chosen_tile(r, "x:TV Volume up"));
+
+    // names of their own: the shared part; and one of a kind has its sign
+    Remote *other = make(OTHER, "Mix", "x:Screen_up x:Screen_down x:Vol_+ x:Vol_-");
+    boot(FINE, 1, &other);
+    tap_text("Mix");
+    assert(!strcmp(middle_word(other, "x:Screen up"), "Screen") && !middle_word(other, "x:Vol +"));
+    shot("pairs_two");
+    // with a coloured key about, a half is still picked in blue
+    Remote *coloured = make(OTHER, "Mix", "x:Red x:Vol_up x:Vol_down");
+    boot(FINE, 1, &coloured);
+    tap_text("Mix");
+    key(K_RIGHT);
+    assert(chosen_tile(coloured, "x:Vol up"));
+    assert(is_colour(lv_obj_get_child(grid_tile(coloured, "x:Vol up"), 0), skin->blue));
+    shot("pairs_coloured");
+
+    // moving carries a pair, which is one tile there
+    Remote *moved = make(OTHER, "Mix", "x:Aa x:Vol_up x:Vol_down x:Bb");
+    boot(FINE, 1, &moved);
+    open_edit("Mix");
+    tap_row("Named buttons");
+    tap_text("Vol down");
+    tap_text("Move");
+    assert(says("Vol + -") && !says("Vol down"));
+    shot("pairs_move");
+    key(K_LEFT);
+    key(K_ACTION);
+    done(true);
+    assert(!strcmp(order_of(moved), "Vol upVol downAaBb"));
+    // a new name keeps the key, a failed delete gives it back
+    Remote *keyed = make(OTHER, "Mix", "x:Aa x:Bb");
+    bool ok = remote_key(keyed, K_UP, "x:Aa");
+    assert(ok);
+    boot(FINE, 1, &keyed);
+    open_edit("Mix");
+    tap_row("Named buttons");
+    tap_text("Aa");
+    tap_text("Rename");
+    tap_key("Del");
+    tap_key("Del");
+    type_keys("cc");
+    tap_key("Done");
+    done(false);
+    assert(!strcmp(keyed->keys[K_UP], "x:Aa"));
+    tap_text("Try again");
+    done(true);
+    assert(!strcmp(keyed->keys[K_UP], "x:Cc"));
+    tap_text("Delete");
+    tap_text("Delete");
+    done(false);
+    assert(!strcmp(keyed->keys[K_UP], "x:Cc") && keyed->count == 2);
+    tap_text("Try again");
+    done(true);
+    assert(!*keyed->keys[K_UP] && keyed->count == 1);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -5671,6 +5880,7 @@ int main(int argc, char **argv)
     test_working();
     test_tag_states();
     test_tag_over_changes();
+    test_wake_answers_nothing();
     test_tag_from_skins();
     test_tag_duplicates();
     test_copied_send();
@@ -5680,6 +5890,7 @@ int main(int argc, char **argv)
     test_tick_in_place();
     test_copy_taught();
     test_move();
+    test_pair_grid();
     test_up_from_page_two();
     test_copy_focus_left_behind();
     test_copies_still_tried();
