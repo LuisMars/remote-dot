@@ -1,17 +1,227 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The screen, buttons and clock. The worker that does the jobs is still to be written.
+// The screen, buttons, clock and feedback in one Active Object; the slow jobs in app_main's task.
 #include "app.h"
 #include "kode.h"
 #include "kode_log.h"
+#include "kode_sys.h"
 #include "kscreen.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 KODE_APP_MANIFEST("Remote Dot", "tools");
 
 #define TAG "remote"
 
-void submit(Job job) { (void)job; }
-void cancel_listen(void) {}
-void feel(Feel what) { (void)what; }
+#define WINDOW_MS   1000     // a cancel is noticed between two of these; a receive cannot be ended early
+#define CARRIER_HZ  38000
+#define SEND_GAP_MS 25       // silence between copies
+#define REPEAT_MS   110      // the least time from one send to the next, so that holds are paced
+#define NOTE_MS     70
+#define NOTE_GAP_MS 100      // from one note's start to the next
+#define TONE_AMP    25       // per cent, as kode_audio_tone plays
+#define STACK_BYTES (12 * 1024)   // LVGL draws here, and learner_feed takes 1 KB
+
+static QueueHandle_t jobs, answers;
+static atomic_bool cancelled;
+
+void submit(Job job)
+{
+    // cleared here, not by the worker, so that a cancel made before the listen starts still counts
+    if (job.kind == JOB_LISTEN) atomic_store(&cancelled, false);
+    BaseType_t sent = xQueueSend(jobs, &job, 0);
+    configASSERT(sent == pdTRUE);   // one job outstanding
+}
+
+void cancel_listen(void) { atomic_store(&cancelled, true); }
+
+// ---- feedback, all in the Active Object ----
+
+typedef struct {
+    uint16_t seg[5];     // vibration: on, off, on... ms
+    uint8_t n, gain;
+    uint16_t note[5];    // Hz, ended by 0
+    uint8_t r, g, b;
+    uint16_t led_ms;     // 0: the LED stays
+} Cue;
+
+#define BLUE  0, 60, 255
+#define GREEN 0, 255, 60
+#define AMBER 255, 90, 0
+#define CLICK {12}, 1, 48
+#define SUCCESS {20, 60, 40}, 3, 48
+
+static const Cue CUES[] = {
+    [FEEL_PRESS]   = {{6}, 1, 32},
+    [FEEL_SENT]    = {CLICK, {0}, BLUE, 150},
+    [FEEL_FAILED]  = {{60, 60, 60, 60, 120}, 5, 64, {988, 784}, AMBER, 2500},
+    [FEEL_WAITING] = {{0}, 0, 0, {0}, BLUE, 0},
+    [FEEL_HEARD]   = {CLICK, {1047, 1568}, GREEN, 600},
+    [FEEL_AGAIN]   = {CLICK, {1047}, BLUE, 0},
+    [FEEL_LEARNED] = {SUCCESS, {1047, 1319, 1568}, GREEN, 800},
+    [FEEL_UNCLEAR] = {{40, 80, 40, 80, 40}, 5, 56, {784}, AMBER, 1500},
+    [FEEL_DONE]    = {SUCCESS, {1047, 1319, 1047, 1568}, GREEN, 1200},
+};
+
+static struct {
+    const uint16_t *note;   // the next one to play, or NULL
+    uint32_t note_at, led_at, led_ms;
+    bool fade;
+} cue;
+
+// Every tick: the next note when it is due, and the end (or fade) of a flash.
+static void cue_step(void)
+{
+    uint32_t now = lv_tick_get();
+    if (cue.note && *cue.note && (int32_t)(now - cue.note_at) >= 0) {
+        kode_sys_audio_tone(*cue.note++, NOTE_MS, TONE_AMP);   // refused when the speaker is busy
+        cue.note_at = now + NOTE_GAP_MS;
+    }
+    if (!cue.led_ms) return;
+    uint32_t gone = now - cue.led_at;
+    if (gone >= cue.led_ms) {
+        cue.led_ms = 0;
+        kode_sys_led_set_rgb(0, 0, 0);
+    } else if (cue.fade) {
+        uint32_t left = cue.led_ms - gone;
+        const Cue *c = &CUES[FEEL_DONE];
+        kode_sys_led_set_rgb(c->r * left / cue.led_ms, c->g * left / cue.led_ms, c->b * left / cue.led_ms);
+    }
+}
+
+void feel(Feel what)
+{
+    if (what == FEEL_IDLE) {
+        cue.led_ms = 0;
+        kode_sys_led_set_rgb(0, 0, 0);
+        return;
+    }
+    const Cue *c = &CUES[what];
+    if (c->n) kode_sys_haptic_play_pattern(c->seg, c->n, c->gain);   // refused when the motor is busy
+    if (what == FEEL_PRESS) return;   // a tick only: the LED and its timer stay as they are
+    kode_sys_led_set_rgb(c->r, c->g, c->b);
+    cue.led_at = lv_tick_get();
+    cue.led_ms = c->led_ms;
+    cue.fade = what == FEEL_DONE;
+    cue.note = c->note;   // replaces what was left of the last one
+    cue.note_at = cue.led_at;
+    cue_step();
+}
+
+// ---- the worker ----
+
+// Made by idf.py -DREMOTE_DOT_PREVIEW=1: sample remotes, and nothing is sent or stored.
+#if REMOTE_DOT_PREVIEW
+static void add_sample(Library *lib, Kind kind, const Signal *signal)
+{
+    Remote *r = calloc(1, sizeof *r);
+    if (!r) return;
+    r->kind = kind;
+    r->order = (uint32_t)lib->count;
+    r->sends = 1;
+    snprintf(r->file, sizeof r->file, "%08x", (unsigned)lib->count);
+    snprintf(r->name, sizeof r->name, "%s", LAYOUTS[kind].name);
+    for (int i = 0; i < LAYOUTS[kind].count; i++) remote_set(r, LAYOUTS[kind].slots[i].id, signal, 1);
+    if (kind == TV) {
+        remote_set(r, "x:Netflix", signal, 1);
+        remote_set(r, "x:Subtitles", signal, 1);
+    }
+    lib->items[lib->count++] = r;
+}
+
+static bool preview(const Job *job, Answer *a)
+{
+    if (job->kind == JOB_LISTEN) return false;
+    if (job->kind == JOB_LOAD) {
+        static Signal s = {.n = 67, .us = {9000, 4500}};
+        for (int i = 2; i < s.n; i++) s.us[i] = i % 4 == 3 ? 1690 : 560;
+        for (Kind k = TV; k <= LIGHTS; k++) add_sample(job->library, k, &s);
+    } else if (job->kind == JOB_SEND) {
+        uint32_t ms = signal_length_us(job->signal) / 1000 + 1 + SEND_GAP_MS;
+        kode_delay((job->sends - 1) * ms + (ms > REPEAT_MS ? ms : REPEAT_MS));
+    }
+    a->ok = a->store.ok = true;
+    return true;
+}
+#else
+#define preview(job, answer) false
+#endif
+
+static bool send(const Signal *signal, int sends)
+{
+    static uint16_t us[SIGNAL_MAX];
+    uint32_t n = signal->n;
+    memcpy(us, signal->us, n * sizeof us[0]);
+    // without a space of its own the hardware ends the frame with a longer one
+    if (n % 2 && n < SIGNAL_MAX) us[n++] = SEND_GAP_MS * 1000;
+    // kode_ir_send_raw returns once the frame is queued, so the frame and its gap are waited out here
+    uint32_t ms = signal_length_us(signal) / 1000 + 1 + SEND_GAP_MS;
+    for (int i = 0; i < sends; i++) {
+        if (i) kode_delay(ms);
+        if (!kode_ir_send_raw(us, n, CARRIER_HZ)) {
+            KLOG_E(TAG, "send: %s", kode_error());
+            return false;
+        }
+    }
+    kode_delay(ms > REPEAT_MS ? ms : REPEAT_MS);
+    return true;
+}
+
+// Windows follow one another at once: a press between two would be lost.
+static void listen(Answer *a)
+{
+    while (!atomic_load(&cancelled)) {
+        const kode_ir_raw_t *raw = kode_ir_receive_raw(WINDOW_MS);
+        if (raw->count) {
+            a->n = raw->count < SIGNAL_MAX ? raw->count : SIGNAL_MAX;
+            memcpy(a->us, raw->us, a->n * sizeof a->us[0]);
+            a->at_ms = kode_uptime_ms();
+            a->ok = true;
+            return;
+        }
+        // read the error before any other kode.h call, which would clear it
+        if (strncmp(kode_error(), "no infrared signal", 18)) {
+            KLOG_E(TAG, "receive: %s", kode_error());
+            return;
+        }
+    }
+}
+
+static void work(const Job *job, Answer *a)
+{
+    memset(a, 0, sizeof *a);
+    a->kind = job->kind;
+    if (preview(job, a)) return;
+    switch (job->kind) {
+    case JOB_LOAD:
+        a->store = store_load(job->library);
+        kode_ir_receive_raw(100);   // the first one of a boot waits for the radio chip
+        break;
+    case JOB_LISTEN: listen(a); return;
+    case JOB_SEND: a->ok = send(job->signal, job->sends); return;
+    case JOB_SAVE:
+        if (!job->remote->file[0]) store_new_file(job->remote->file);
+        a->store = store_save(job->remote);
+        break;
+    case JOB_SYNC: a->store = store_sync(job->library); break;
+    case JOB_RESTORE: a->store = store_restore(job->library); break;
+    case JOB_DELETE: a->store = store_delete(job->remote); break;
+    }
+    a->ok = a->store.ok;
+}
+
+// The Active Object's end of the answer queue.
+static void take_answer(void)
+{
+    static Answer a;   // over 1 KB
+    if (xQueueReceive(answers, &a, 0) != pdTRUE) return;
+    // a cancel wins, even one that came after the worker had heard or answered
+    if (a.kind == JOB_LISTEN && atomic_load(&cancelled)) a.ok = false, a.cancelled = true;
+    ui_answer(&a);
+}
 
 enum { RENDER = MAX_SIG, TICK };
 
@@ -24,7 +234,7 @@ typedef struct {
 static App app;
 static bool turned;
 static QEvtPtr events[2 * KQP_AO_QUEUE_LEN];
-static StackType_t stack[KQP_AO_STACK_BYTES / sizeof(StackType_t)];
+static StackType_t stack[STACK_BYTES / sizeof(StackType_t)];
 
 // Held sideways, the infrared edge at the top. CONFIG_KSCREEN_ROTATE_PAD turns the pad with it. The app
 // is laid out for that, so it does not start until the screen has turned.
@@ -47,8 +257,13 @@ static QState running(App *me, const QEvt *e)
         QTimeEvt_armX(&me->tick, KQP_TICKS_PER_MS(20), 0);
         break;
     case TICK:
-        if (turned) ui_tick();
-        else turn(me);
+        if (turned) {
+            take_answer();
+            cue_step();
+            ui_tick();
+        } else {
+            turn(me);
+        }
         QTimeEvt_armX(&me->tick, KQP_TICKS_PER_MS(20), 0);
         break;
     case RENDER: kscreen_tick(&me->screen); break;
@@ -89,9 +304,19 @@ static QState initial(App *me, const void *par)
 void app_main(void)
 {
     kode_init();
+    jobs = xQueueCreate(1, sizeof(Job));
+    answers = xQueueCreate(1, sizeof(Answer));
+    configASSERT(jobs && answers);
     QActive_ctor(&app.super, Q_STATE_CAST(&initial));
     kscreen_ctor(&app.screen, &app.super, (enum_t)RENDER);
     QTimeEvt_ctorX(&app.tick, &app.super, (enum_t)TICK, 0U);
     QActive_setAttr(&app.super, TASK_NAME_ATTR, "remote");
     QACTIVE_START(&app.super, KODE_PRIO_USER_GUI, events, Q_DIM(events), stack, sizeof stack, NULL);
+    for (;;) {
+        static Answer answer;
+        Job job;
+        if (xQueueReceive(jobs, &job, portMAX_DELAY) != pdTRUE) continue;
+        work(&job, &answer);
+        xQueueSend(answers, &answer, portMAX_DELAY);
+    }
 }

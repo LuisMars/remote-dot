@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 idf_component_register(SRCS "app_main.c" "ui.c" "faces.c" "ir_signal.c" "remote.c" "store.c"
     INCLUDE_DIRS "."
-    PRIV_REQUIRES kode kscreen klog dot_keyboard)
+    PRIV_REQUIRES kode kode_sys kscreen klog dot_keyboard)
+# idf.py -DREMOTE_DOT_PREVIEW=1 -B build-preview build: sample remotes, nothing sent or stored.
+if(REMOTE_DOT_PREVIEW)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE REMOTE_DOT_PREVIEW=1)
+endif()
