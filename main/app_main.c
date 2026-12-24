@@ -78,6 +78,7 @@ static struct {
     uint32_t led_at, led_ms;
     bool fade, off_due;   // off_due: the LED would not go out yet
     bool sounding;        // the speaker is still reading chime
+    const uint16_t *next; // the newest cue that came meanwhile, or NULL
 } cue;
 
 static QActive *ear;     // told when a sound has ended
@@ -102,12 +103,24 @@ static void cue_step(void)
     }
 }
 
-// A cue that comes while another sounds stays silent: its light and touch still tell.
+// The buffer is not touched while the speaker reads it: a cue that comes meanwhile waits, and the newest wins.
 static void sound(const uint16_t *notes)
 {
-    if (!notes[0] || cue.sounding) return;
+    if (!notes[0]) return;
+    if (cue.sounding) {
+        cue.next = notes;
+        return;
+    }
     if (!chime) chime = heap_caps_malloc(CHIME_MAX * sizeof *chime, MALLOC_CAP_SPIRAM);
     if (chime) cue.sounding = kode_sys_audio_play(ear, chime, chime_render(notes, chime)) == KODE_OK;
+}
+
+static void sound_ended(void)
+{
+    const uint16_t *notes = cue.next;
+    cue.sounding = false;
+    cue.next = NULL;
+    if (notes) sound(notes);
 }
 
 void feel(Feel what)
@@ -299,7 +312,7 @@ static QState running(App *me, const QEvt *e)
         }
         QTimeEvt_armX(&me->tick, KQP_TICKS_PER_MS(20), 0);
         break;
-    case AUDIO_DONE_SIG: cue.sounding = false; break;
+    case AUDIO_DONE_SIG: sound_ended(); break;
     case RENDER: kscreen_tick(&me->screen); break;
     case TOUCH_EVT_SIG: kscreen_touch(&me->screen, (const TouchEvt *)e); break;
     case DISPLAY_REPAINT_SIG: kscreen_repaint(&me->screen); break;

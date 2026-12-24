@@ -1514,7 +1514,9 @@ static void test_chimes(void)
         int peak = 0;
         for (size_t i = 0; i < n; i++) peak = abs(out[i]) > peak ? abs(out[i]) : peak;
         assert(peak > CHIME_PEAK / 4 && peak <= CHIME_PEAK);
-        assert(abs(out[0]) < 20 && abs(out[n - 1]) < 20);
+        // soft for the first and last millisecond, not only at the very ends
+        for (size_t i = 0; i < CHIME_RATE / 1000; i++)
+            assert(abs(out[i]) < CHIME_PEAK / 15 && abs(out[n - 1 - i]) < CHIME_PEAK / 15);
         // no steeper than the highest note at full height
         for (size_t i = 1; i < n; i++) assert(abs(out[i] - out[i - 1]) <= CHIME_PEAK * 22 / 100);
     }
