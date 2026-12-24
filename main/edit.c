@@ -561,7 +561,9 @@ static void menu_screen(void)
     };
     char name[LABEL_MAX + 8];
     snprintf(name, sizeof name, "Edit %s", e.remote->name);
-    title(name);
+    lv_point_t size;
+    lv_text_get_size(&size, name, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    title(size.x > TITLE_W ? "Edit" : name);
     e.column = screen_list(ROW_X, ROW_W);
     lv_obj_t *chosen = NULL;
     int y = 0;

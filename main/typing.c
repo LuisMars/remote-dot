@@ -2,6 +2,11 @@
 // The keyboard places its keys for an upright 410 x 502 screen. Its rows are kept, so that the D-pad
 // still moves as it looks, and each row is laid out again across the wide screen. A touch on a key is
 // passed on as a tap where the keyboard has that key.
+//
+// This relies on the Dot Keyboard's message layout: keys centred on y = 134 + 73 * row, five rows of which
+// the last is Del, Next or Space, QWERTY or Keypad, and Done; x centred on 205; and the labels "Del",
+// "Done", "Next", "Space", "QWERTY", "Keypad", "123", "ABC", "abc" and "Clear". test_keyboard_pinned in
+// test/test_ui.c fails when any of that changes.
 #include "typing.h"
 #include "dot_keyboard.h"
 #include "faces.h"
@@ -69,6 +74,15 @@ void typing_start(const char *hint, const char *text)
     k.error = NULL;
     k.cased = *text != 0;   // a name from before keeps its letters
     k.up = false;
+}
+
+// "abc" or "ABC". The symbols' way back to the letters is called "ABC" too, but has no "123" beside it.
+static bool is_case_key(const char *label)
+{
+    if (!is(label, "abc") && !is(label, "ABC")) return false;
+    for (int i = 0; i < k.count; i++)
+        if (is(k.caps[i].label, "123")) return true;
+    return false;
 }
 
 // ---- the field ----
@@ -245,7 +259,7 @@ Typing typing_tap(int what)
     if (what == TYPING_BACK) return TYPING_CANCEL;
     if (what < 0 || what >= k.count) return TYPING_GOES_ON;
     Cap c = k.caps[what];
-    if (is(c.label, "abc") || is(c.label, "ABC")) k.cased = true;
+    if (is_case_key(c.label)) k.cased = true;
     return result(dk_tap(&k.kb, c.x, c.y, lv_tick_get()));
 }
 
@@ -255,7 +269,7 @@ Typing typing_key(Key key)
                                         [K_LEFT] = DK_LEFT,     [K_RIGHT] = DK_RIGHT,
                                         [K_ACTION] = DK_ACCEPT, [K_BACK] = DK_BACK};
     for (int i = 0; key == K_ACTION && i < k.count; i++)
-        if (k.caps[i].focused && (is(k.caps[i].label, "abc") || is(k.caps[i].label, "ABC"))) k.cased = true;
+        if (k.caps[i].focused && is_case_key(k.caps[i].label)) k.cased = true;
     return result(dk_press(&k.kb, buttons[key], lv_tick_get()));
 }
 

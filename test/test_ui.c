@@ -3,6 +3,7 @@
 #include "app.h"
 #include "faces.h"
 #include "typing.h"
+#include "dot_keyboard.h"
 #include "lvgl.h"
 #include "src/misc/lv_text_private.h"
 #include <assert.h>
@@ -311,7 +312,8 @@ static void usable(const char *screen)
         }
         if (!lv_obj_is_clickable(o)) continue;
         int w = lv_area_get_width(&a), h = lv_area_get_height(&a);
-        // a keyboard cannot have 88 px keys: they are at least 44 high and as wide as ten in a row allow
+        // A keyboard cannot have 88 px keys. Ten have to fit in a row, so QWERTY keys are about 42 px wide
+        // and 4 px apart; all are at least 44 high.
         bool key = lv_obj_has_state(o, KEY_STATE);
         if (key) CHECK(w >= 40 && h >= 44, "key at %d,%d is %dx%d", (int)a.x1, (int)a.y1, w, h);
         else CHECK(w >= 88 && (h >= 88 || (a.y1 == 0 && h == 60)), "target at %d,%d is %dx%d", (int)a.x1, (int)a.y1, w, h);
@@ -1224,6 +1226,21 @@ static void test_long_name(void)
 }
 
 // ---- Adding and teaching ----
+
+// An NEC frame for code, whole.
+static Signal nec(uint8_t code)
+{
+    Signal s = {0};
+    uint32_t bits = 0x0000FF00u ^ (uint32_t)code << 16 ^ (uint32_t)(uint8_t)~code << 24;
+    s.us[s.n++] = 9000;
+    s.us[s.n++] = 4500;
+    for (int i = 0; i < 32; i++) {
+        s.us[s.n++] = 560;
+        s.us[s.n++] = bits >> i & 1 ? 1690 : 560;
+    }
+    s.us[s.n++] = 560;
+    return s;
+}
 
 static void reply(Answer a)
 {
@@ -2315,8 +2332,50 @@ static void test_add_button(void)
     type_keys("another long button name");
     tap_key("Done");
     press(4, true);
-    assert(says("Same as"));
+    assert(says("Same as another") && says("like Living room lamp on off"));
     shot("teach_named_same_long");
+}
+
+static void open_edit(const char *name);
+static void tap_row(const char *text);
+
+// Home's sync is still out: the name is typed, and listening waits for it.
+static void test_add_during_sync(void)
+{
+    Remote *r = make(TV, "TV", "power x:Netflix");
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    go_home();
+    assert(last.kind == JOB_SYNC && out);
+    tap_text("TV");
+    tap_text("More");
+    tap_text("Add button");
+    type_keys("guide");
+    tap_key("Done");
+    assert(last.kind == JOB_SYNC && says("One moment") && r->count == 2);
+    answer(true);
+    run(20);
+    assert(last.kind == JOB_LISTEN && out && says("Press Guide"));
+    press(1, true);
+    saved(true);
+    assert(selected("Guide") && r->count == 3);
+
+    // a title too long for the bar is only what the screen is
+    Remote *longer = make(TV, "Living room television 2", "power");
+    boot(FINE, 1, &longer);
+    open_edit("Living");
+    assert(find_exact(lv_screen_active(), "Edit"));
+    shot("edit_long_name");
+
+    // and a long name that a layout's button sends is not cut in the bar
+    Remote *named = make(TV, "TV", "x:Living_room_lamp_on_off");
+    named->buttons[0].signal[0] = nec(9);
+    boot(FINE, 1, &named);
+    open_edit("TV");
+    tap_row("Teach buttons");
+    press(9, true);
+    assert(says("Same as a named one"));
+    shot("teach_same_named");
 }
 
 // A remote without named buttons has no page of them: the title opens Edit, which adds one.
@@ -2401,7 +2460,15 @@ static void test_done_add(void)
     }
     assert(says("All done") && says("Add button") && says("Finish") && says("6 buttons learned") && !out);
     shot("done_choice");
+    key(K_UP);   // the first press only shows where the D-pad is
+    assert(says("All done") && !out);
+    shot("done_choice_focus");
+    key(K_DOWN);
+    assert(says("All done") && !out);
     key(K_UP);
+    key(K_RIGHT);
+    assert(says("All done"));
+    key(K_ACTION);
     assert(field("Button name"));
     assert(library->count == 1);
     go_home();
@@ -2536,12 +2603,15 @@ static void test_teach_again(void)
     assert(says("Press Power") && out && last.kind == JOB_LISTEN);
     LIT(TV, "power");
     shot("teach_change_lit");
-    // its own old signal is not "Same as"
-    Signal own = remote_button(r, "power")->signal[0];
+    // its own old signal is not "Same as"; a whole frame, as a shorter one is never compared
+    const Signal own = nec(200);
+    remote_button(r, "power")->signal[0] = own;
     Answer a = {.kind = JOB_LISTEN, .ok = true, .n = own.n, .at_ms = lv_tick_get()};
     memcpy(a.us, own.us, own.n * sizeof a.us[0]);
     reply(a);
-    assert(!says("Same as"));
+    assert(last.kind == JOB_SAVE && !says("Same as"));
+    saved(true);
+    tap_taught(TV, "power");
     press(7, true);
     assert(last.kind == JOB_SAVE);
     saved(true);
@@ -2553,6 +2623,8 @@ static void test_teach_again(void)
     tap_text("More");
     tap_taught(TV, "left");
     assert(says("Press Left") && out);
+    press(9, false);
+    assert(says("Press it again"));
     go_home();   // Done: back to the remote, with the old signal
     assert(says("Vol") && says("OK"));
     for (int i = 0; i < r->count; i++)
@@ -2739,6 +2811,8 @@ static void test_named_buttons(void)
     tap_text("Teach again");
     assert(says("Press Netflix") && out && last.kind == JOB_LISTEN);
     shot("teach_named_retaught");
+    press(6, false);
+    assert(says("Press it again"));
     tap_text("Cancel");
     assert(says("Teach again") && signal_match(named_signal(r, "Netflix"), &was));
     cancelled();
@@ -3053,6 +3127,90 @@ static void test_old_tv(void)
     shot("teach_rewind");
 }
 
+// ---- What the review asked for ----
+
+static void find_key(void *context, const dk_item *item)
+{
+    struct { const char *label; int x, y; } *at = context;
+    if ((item->role == DK_KEY || item->role == DK_PRIMARY) && !strcmp(item->label, at->label))
+        at->x = item->x, at->y = item->y;
+}
+
+static void test_names_case(void)
+{
+    Remote *r = make(TV, "TV", "power x:NETFLIX");
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    tap_text("More");
+    tap_text("Add button");
+    type_keys("netflix");
+    tap_key("Done");
+    assert(says("That name is used") && !jobs);
+    // a name the kind has a button for, taught or not
+    tap_key("Clear");
+    type_keys("menu");
+    tap_key("Done");
+    assert(says("That name is used") && !jobs);
+
+    // the symbols' way back to the letters is not the case key
+    tap_key("Clear");
+    tap_key("123");
+    tap_key("ABC");
+    tap_key("a");
+    assert(field("A"));
+
+    // automatic remote names too
+    Remote *lower = make(TV, "tv", "power");
+    add("TV", 1, &lower);
+    press(1, true);
+    assert(!strcmp(last.remote->name, "TV 2"));
+}
+
+// What the layout in typing.c relies on: where the keyboard has its rows and what it calls its keys.
+typedef struct { char text[512]; int row; } Keys;
+
+static void note_key(void *context, const dk_item *item)
+{
+    Keys *keys = context;
+    if (item->role != DK_KEY && item->role != DK_PRIMARY) return;
+    int row = (item->y - 98) / 73;
+    assert(item->y == 134 + 73 * row);
+    size_t n = strlen(keys->text);
+    if (row != keys->row) n += (size_t)sprintf(keys->text + n, "|"), keys->row = row;
+    sprintf(keys->text + n, "%s ", item->label);
+}
+
+static void test_keyboard_pinned(void)
+{
+    static dot_keyboard kb;
+    static char value[LABEL_MAX];
+    static const dk_config config = {.mode = DK_MESSAGE, .submit = "Done", .shortcuts = {".", "-", "+", "/"},
+                                     .lowercase = true};
+    bool ok = dk_open(&kb, &config, value, sizeof value);
+    assert(ok);
+    static const struct { const char *tap, *keys; } layers[] = {
+        {NULL, "ABC 2 abc 3 def |4 ghi 5 jkl 6 mno |7 pqrs 8 tuv 9 wxyz |Clear 0 Space 123 |Del Next QWERTY Done "},
+        {"ABC", "abc 2 ABC 3 DEF |4 GHI 5 JKL 6 MNO |7 PQRS 8 TUV 9 WXYZ |Clear 0 Space 123 |Del Next QWERTY Done "},
+        {"123", "1 2 3 4 5 6 7 8 9 0 |. , : ; / ? & = + - |@ _ # ! % ( ) ' * $ |. - + / ABC |Del Space QWERTY Done "},
+        {"ABC", "abc 2 ABC 3 DEF |4 GHI 5 JKL 6 MNO |7 PQRS 8 TUV 9 WXYZ |Clear 0 Space 123 |Del Next QWERTY Done "},
+        {"QWERTY", "Q W E R T Y U I O P |A S D F G H J K L |abc Z X C V B N M Clear |. - + / 123 |Del Space Keypad Done "},
+        {"abc", "q w e r t y u i o p |a s d f g h j k l |ABC z x c v b n m Clear |. - + / 123 |Del Space Keypad Done "},
+    };
+    for (size_t i = 0; i < sizeof layers / sizeof layers[0]; i++) {
+        static Keys keys;
+        if (layers[i].tap) {   // by the key's own place, as typing.c taps it
+            struct { const char *label; int x, y; } at = {layers[i].tap, -1, -1};
+            dk_draw(&kb, 0, NULL, find_key, &at);
+            assert(at.x >= 0);
+            dk_tap(&kb, at.x, at.y, 0);
+        }
+        keys = (Keys){0};
+        dk_draw(&kb, 0, NULL, note_key, &keys);
+        if (strcmp(keys.text, layers[i].keys)) printf("layer %d is '%s'\n", (int)i, keys.text);
+        assert(!strcmp(keys.text, layers[i].keys));
+    }
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -3121,6 +3279,9 @@ int main(int argc, char **argv)
     test_edit_restore();
     test_volume_halves();
     test_old_tv();
+    test_keyboard_pinned();
+    test_names_case();
+    test_add_during_sync();
 
     puts("UI tests passed");
     lv_deinit();

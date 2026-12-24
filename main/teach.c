@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 
 #define PAGES      2                      // of standard slots, as layout_pages_all counts them
 #define STEPS      (PAGES * PLACED_MAX)   // the most a walk can have
@@ -59,7 +60,7 @@ static struct {
     Feel lamp;           // what the LED last showed
     int cue;             // a Feel to play once the screen has changed, or -1
     uint32_t quiet;      // until then, FEEL_WAITING would cut a cue short
-    lv_obj_t *prompt, *wave;
+    lv_obj_t *prompt, *wave, *name, *other;   // other: the button that sends the same, when the bar cannot say
     bool ready;          // ir_ready() as the screen last showed it
 } t;
 
@@ -188,6 +189,7 @@ static void advance(void)
     cancel();
     t.phase = FINISHED;
     t.lit = -1;
+    t.choice = -1;
     screen_changed();
     if (t.remote->count) say(FEEL_DONE);
     else dark();
@@ -304,7 +306,7 @@ static bool taken(const char *name)
 {
     const Library *lib = screen_library();
     for (int i = 0; i < lib->count; i++)
-        if (is(lib->items[i]->name, name)) return true;
+        if (!strcasecmp(lib->items[i]->name, name)) return true;
     return false;
 }
 
@@ -649,6 +651,16 @@ static void choose(Key key)
     if (t.phase == CHOOSE) screen_changed();
 }
 
+// "All done": the D-pad only moves. Finish and Add button side by side, Show buttons under them.
+static void point(Key key)
+{
+    if (t.choice < 0) t.choice = 0;
+    else if (key == K_DOWN) t.choice = 2;
+    else if (key == K_UP) t.choice = t.choice == 2 ? 0 : t.choice;
+    else if (t.choice < 2) t.choice = key == K_RIGHT;
+    screen_changed();
+}
+
 void teach_key(Key key)
 {
     static const struct { int action, back, up; } KEYS[] = {
@@ -663,8 +675,13 @@ void teach_key(Key key)
         choose(key);
         return;
     }
-    if (t.phase == FINISHED) {
-        what = key == K_UP || key == K_RIGHT ? W_ADD : key == K_DOWN ? W_SHOW : key == K_LEFT ? -1 : W_DONE;
+    if (t.phase == FINISHED && key != K_ACTION && key != K_BACK) {
+        feel(FEEL_PRESS);
+        point(key);
+        return;
+    } else if (t.phase == FINISHED) {   // blue is the blue button, Finish, until the D-pad has chosen
+        static const int choices[] = {W_DONE, W_ADD, W_SHOW};
+        what = key == K_ACTION && t.choice >= 0 ? choices[t.choice] : W_DONE;
     } else if (t.phase == WALK && t.single) {
         what = key == K_BACK ? W_DONE : -1;
     } else if (t.phase == WALK) {
@@ -791,6 +808,15 @@ static int width_of(const char *s, const lv_font_t *font)
     return size.x;
 }
 
+// Whether the other button's name is too long to follow "Same as" in the bar, even closed up.
+static bool same_is_long(void)
+{
+    if (!t.same) return false;
+    char out[48];
+    snprintf(out, sizeof out, "Same as %s", t.same);
+    return width_of(out, &kui_font_button) - (int)strlen(out) > PROMPT_W;
+}
+
 // "Press Netflix", or what to say instead when a typed name is too long for the bar.
 static const char *about(char *out, size_t cap, const char *verb, const char *otherwise)
 {
@@ -810,6 +836,7 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
     }
     if (t.same) {
         *colour = YELLOW;
+        if (same_is_long()) return t.single ? "Same as another" : "Same as a named one";
         snprintf(out, cap, "Same as %s", t.same);
         return out;
     }
@@ -846,6 +873,17 @@ static lv_obj_t *line(const char *s, uint32_t colour)
     return o;
 }
 
+// Under the one button's own name, the name of another that sends the same and is too long for the bar.
+static void show_other(void)
+{
+    if (!t.other) return;
+    bool on = same_is_long();
+    char like[LABEL_MAX + 8] = "";
+    if (on) snprintf(like, sizeof like, "like %s", t.same);
+    lv_label_set_text(t.other, like);
+    lv_obj_align(t.name, on ? LV_ALIGN_TOP_MID : LV_ALIGN_CENTER, 0, on ? 6 : 0);
+}
+
 // The same screen with news in it, so that a finger on it is not let down.
 static void refresh(void)
 {
@@ -854,6 +892,7 @@ static void refresh(void)
     uint32_t colour;
     const char *s = prompt(buffer, sizeof buffer, &colour);
     set_line(t.prompt, s, colour);
+    show_other();
     if (t.wave) lv_obj_invalidate(t.wave);
 }
 
@@ -868,10 +907,14 @@ static lv_obj_t *word_button(int what, Look look, const char *s, int x, int y, i
 static void named_button(void)
 {
     const Placed *p = &t.walk[0].at;
-    lv_obj_t *o = screen_button(0, LOOK_ACTION, p->x, p->y, p->w, p->h), *name;
+    lv_obj_t *o = screen_button(0, LOOK_ACTION, p->x, p->y, p->w, p->h);
     lv_obj_t *front = box(o, 0, 0, p->w, p->h - 46);
-    name_text(front, t.named.label, &kui_font_title, p->w - 40, 2, &name);
-    lv_obj_center(name);
+    name_text(front, t.named.label, &kui_font_title, p->w - 40, 2, &t.name);
+    t.other = text(front, "", &kui_font_button, p->w - 24);
+    lv_label_set_long_mode(t.other, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(t.other, 2 * lv_font_get_line_height(&kui_font_button));
+    lv_obj_align(t.other, LV_ALIGN_BOTTOM_MID, 0, -5);
+    show_other();
     t.wave = box(o, 0, 0, 0, 0);
     place_wave(t.wave, p, true);
     if (t.echo_step == 0) t.echo_wave = t.wave;
@@ -887,11 +930,15 @@ static void finished_screen(void)
     int n = t.remote->count;
     if (n) snprintf(count, sizeof count, "%d button%s learned", n, n > 1 ? "s" : "");
     words(n ? count : "No buttons learned", &kui_font_title, TEXT, 251, 114, 420);
-    word_button(W_DONE, LOOK_BLUE, "Finish", 63, 164, 184, 120);
+    lv_obj_t *finish = word_button(W_DONE, LOOK_BLUE, "Finish", 63, 164, 184, 120);
     lv_obj_t *add = screen_button(W_ADD, LOOK_KEY, 255, 164, 184, 120);
     lv_obj_align(text(add, LV_SYMBOL_PLUS, &lv_font_montserrat_32, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -18);
     lv_obj_align(text(add, "Add button", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 24);
-    word_button(W_SHOW, LOOK_KEY, "Show buttons", 101, 296, 300, 88);
+    lv_obj_t *all[] = {finish, add, word_button(W_SHOW, LOOK_KEY, "Show buttons", 101, 296, 300, 88)};
+    for (int i = 0; i < 3; i++) {
+        focusable(all[i]);
+        lv_obj_set_state(all[i], LV_STATE_CHECKED, i == t.choice);
+    }
 }
 
 static void walk_screen(void)
@@ -928,7 +975,7 @@ static void choose_screen(void)
 
 void teach_build(void)
 {
-    t.prompt = t.wave = t.echo_wave = NULL;
+    t.prompt = t.wave = t.echo_wave = t.name = t.other = NULL;
     char name[64];
     const char *test = t.phase >= AIM ? about(name, sizeof name, "Test", "Test the button") : "";
     switch (t.phase) {
