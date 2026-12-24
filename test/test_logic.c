@@ -631,17 +631,70 @@ static void test_slots(void)
 // Whether what a TV draws fits one page of 4 columns by 3 rows.
 static bool tv_fits(unsigned mask, bool extra)
 {
-    bool volume = mask & mask_of(TV, "vol_up vol_down");
-    int rockers = volume + !!(mask & mask_of(TV, "ch_up ch_down"));
-    int playback = __builtin_popcount(mask & mask_of(TV, "rewind play forward"));
-    int single = __builtin_popcount(mask & mask_of(TV, "power input home pause menu")) + extra;   // More is one
-    if (!volume) single += !!(mask & mask_of(TV, "mute"));   // else it is in the volume column
+    // worked out once: the loop asks for every set
+    static unsigned vol, ch, mute, play, rest;
+    if (!vol) {
+        vol = mask_of(TV, "vol_up vol_down");
+        ch = mask_of(TV, "ch_up ch_down");
+        mute = mask_of(TV, "mute");
+        play = mask_of(TV, "rewind play forward");
+        rest = mask_of(TV, "power input home pause menu");
+    }
+    bool volume = mask & vol;
+    int rockers = volume + !!(mask & ch);
+    int playback = __builtin_popcount(mask & play);
+    int single = __builtin_popcount(mask & rest) + extra;   // More is one
+    if (!volume) single += !!(mask & mute);   // else it is in the volume column
     int room = 4 - rockers < 3 ? 4 - rockers : 3;   // buttons in a row
-    // playback is a row of its own and never splits
+    // Playback always has a row of its own, even with one key, so that it stays where people look for
+    // it, and that row never splits.
     return playback <= room && (playback > 0) + (single + room - 1) / room <= GRID_ROWS;
 }
 
-// Mute shares the volume column, below the rocker.
+// Where a TV's slots were placed, by slot: the page from 1, or 0 when not taught.
+typedef struct { int page[32]; Placed at[32]; } Where;
+
+// What is taught of rewind, play and forward is in one row, in that order, side by side; and no button
+// on page 2 comes before one on page 1. The ranks are written out here, not read from the app's table.
+static void check_tv_order(const Where *w)
+{
+    static const char *const order[] = {   // first to last; a slot's rank is its line
+        "vol_up vol_down", "power", "mute", "home", "rewind play forward", "pause", "input",
+        "ch_up ch_down", "menu",
+    };
+    static const char *const row[] = {"rewind", "play", "forward"};
+    static unsigned rank[sizeof order / sizeof order[0]];
+    static int playback[3];
+    if (!rank[0]) {
+        for (size_t i = 0; i < sizeof order / sizeof order[0]; i++) rank[i] = mask_of(TV, order[i]);
+        for (int i = 0; i < 3; i++) playback[i] = __builtin_ctz(mask_of(TV, row[i]));
+    }
+    int before = -1;
+    for (int i = 0; i < 3; i++) {
+        int slot = playback[i];
+        if (!w->page[slot]) continue;
+        if (before >= 0) {
+            const Placed *a = &w->at[before], *b = &w->at[slot];
+            assert(w->page[before] == w->page[slot] && a->y == b->y && a->x + a->w + 8 == b->x);
+        }
+        before = slot;
+    }
+    unsigned first = 0, second = 0;   // the slots on each page
+    for (int i = 0; i < LAYOUTS[TV].count; i++) {
+        if (w->page[i] == 1) first |= 1u << i;
+        if (w->page[i] == 2) second |= 1u << i;
+    }
+    bool later = false;   // a rank has been seen on page 2
+    for (size_t i = 0; i < sizeof order / sizeof order[0]; i++) {
+        assert(!later || !(first & rank[i]));
+        later |= (second & rank[i]) != 0;
+    }
+    // every drawn slot has a rank
+    unsigned ranked = 0;
+    for (size_t i = 0; i < sizeof order / sizeof order[0]; i++) ranked |= rank[i];
+    assert(!((first | second) & ~ranked));
+}
+
 static void check_mute(const Remote *r, const Placed *p, int n)
 {
     const Placed *mute = NULL;
@@ -677,6 +730,7 @@ static void test_layouts(void)
                 // page 2 only for buttons that do not fit
                 if (k == TV && mask) assert(pages == (tv_fits(mask, extra) ? 1 : 2));
                 unsigned seen = 0;
+                Where where = {0};
                 for (int page = 0; page < pages; page++) {
                     int n = layout_place(&made, page, p);
                     bool more = extra || pages > 1;   // every page leads on, so touch can get round
@@ -687,6 +741,8 @@ static void test_layouts(void)
                         unsigned bit = 1u << (p[i].slot - l->slots);
                         assert((mask & bit) && !(seen & bit));
                         seen |= bit;
+                        where.page[p[i].slot - l->slots] = page + 1;
+                        where.at[p[i].slot - l->slots] = p[i];
                     }
                     // Apart from the columns at the sides, More is lowest and nothing is to its right
                     if (more)
@@ -699,6 +755,7 @@ static void test_layouts(void)
                     if (mute & mask && !page) check_mute(&made, p, n);
                 }
                 assert(seen == mask);
+                if (k == TV) check_tv_order(&where);
                 assert(k == TV || pages <= 1);
                 if (!(mask & 7)) assert(!layout_place(&made, pages, p) && !layout_place(&made, -1, p));   // a sample
             }
