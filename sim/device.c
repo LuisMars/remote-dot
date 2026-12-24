@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define KNOWN_TAG "04:A2:3B:91"   // the TV's
+
 static uint32_t pixels[SCREEN_H][SCREEN_W];
 static unsigned char rgb[SCREEN_H][SCREEN_W][3];
 static bool changed;
@@ -56,6 +58,10 @@ static void load(Library *lib)
         for (int i = 0; i < LAYOUTS[k].count; i++) learn(r, LAYOUTS[k].slots[i].id, (uint8_t)(k * 32 + i));
         if (k == OTHER)
             for (size_t i = 0; i < sizeof other / sizeof other[0]; i++) learn(r, other[i], (uint8_t)(k * 32 + i));
+        if (k == TV) {
+            bool ok = remote_link(r, KNOWN_TAG);
+            assert(ok);
+        }
         lib->items[lib->count++] = r;
     }
 }
@@ -94,13 +100,16 @@ void cancel_listen(void)
 void feel(Feel what)
 {
     static const char *const names[] = {"press", "sent", "failed", "waiting", "heard", "again", "learned",
-                                        "unclear", "done", "idle"};
+                                        "unclear", "done", "here", "idle"};
     printf("feel %s\n", names[what]);
     fflush(stdout);
 }
 
 // The S key: the next skin, at any moment.
 void next_skin(void) { ui_skin((int)(skin - SKINS + 1) % SKIN_COUNT); }
+
+// The T and Y keys: the TV's tag, and one nobody knows.
+void tag_key(int known) { ui_tag(known ? KNOWN_TAG : "04:11:22:33"); }
 
 // Keys 1 to 3 stand for three different signals. The third does not check itself.
 void listen_key(int number)

@@ -416,11 +416,34 @@ static void test_damaged(void)
     }
 }
 
-static void test_flip_files(void)
+#define TAG4 "04:A2:3B:91"
+#define TAG7 "04:A2:3B:91:5C:12:80"
+#define TAG10 "04:A2:3B:91:5C:12:80:01:FF:00"
+
+static void test_tags(void)
+{
+    assert(tag_valid(TAG4) && tag_valid(TAG7) && tag_valid(TAG10) && tag_valid("08:A2:3B:91:5C:12:80"));
+    static const char *const bad[] = {"", "04", "04:A2:3B", "04:A2:3B:91:5C", "04:A2:3B:91:", ":04:A2:3B:91",
+                                      "04-A2-3B-91", "04:A2:3B:9", "04:A2:3B:9G", "04:a2:3b:91", "04A23B91",
+                                      "08:A2:3B:91", TAG10 ":11", "04:A2:3B:91 "};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) assert(!tag_valid(bad[i]));
+
+    made = (Remote){.kind = TV, .name = "TV", .sends = 1};
+    assert(!remote_link(&made, "08:00:00:01") && !remote_linked(&made, "08:00:00:01"));
+    static const char *const four[] = {TAG4, TAG7, TAG10, "01:02:03:04"};
+    for (int i = 0; i < 4; i++) assert(remote_link(&made, four[i]) && remote_linked(&made, four[i]));
+    assert(remote_link(&made, TAG7));   // linked already
+    assert(!remote_link(&made, "05:06:07:08"));
+    assert(remote_unlink(&made, TAG7) && !remote_linked(&made, TAG7) && !remote_unlink(&made, TAG7));
+    assert(remote_linked(&made, TAG10) && !remote_linked(&made, ""));
+    assert(remote_link(&made, "05:06:07:08"));
+}
+
+static void test_flip_and_tag_files(void)
 {
     static char text[1024];
-    // a file of the version before: flip off, and written as it was
-    assert(text_ok(HEAD VOL "end\n") && !got.flip_mute);
+    // a file of the version before: flip off and no tags, and written as it was
+    assert(text_ok(HEAD VOL "end\n") && !got.flip_mute && !*got.tags[0]);
     assert(remote_format(&got, text, sizeof text) && !strcmp(text, HEAD VOL "end\n"));
 
     assert(text_ok(HEAD "flip 0\n" VOL "end\n") && !got.flip_mute);
@@ -433,7 +456,40 @@ static void test_flip_files(void)
         assert(!text_ok(text));
     }
 
+    const char *one = HEAD "tag " TAG4 "\n" VOL "end\n";
+    assert(text_ok(one) && !got.flip_mute && !strcmp(got.tags[0], TAG4) && !*got.tags[1]);
+    assert(remote_format(&got, text, sizeof text) && !strcmp(text, one));
+    const char *all = HEAD "flip 1\ntag " TAG4 "\ntag " TAG7 "\ntag " TAG10 "\ntag 01:02:03:04\n" VOL "end\n";
+    assert(text_ok(all) && got.flip_mute && !strcmp(got.tags[2], TAG10) && !strcmp(got.tags[3], "01:02:03:04"));
+    assert(remote_format(&got, text, sizeof text) && !strcmp(text, all));
+    for (size_t n = 0; n < strlen(all); n++) assert(!parses(all, n));
+
+    assert(!text_ok(HEAD "tag 01:02:03:04\ntag 01:02:03:05\ntag 01:02:03:06\ntag 01:02:03:07\ntag 01:02:03:08\nend\n"));
+    assert(!text_ok(HEAD "tag " TAG4 "\ntag " TAG4 "\nend\n"));
+    assert(!text_ok(HEAD "tag 08:A2:3B:91\nend\n"));
+    assert(!text_ok(HEAD "tag 04:A2\nend\n"));
+    assert(!text_ok(HEAD "tag \nend\n"));
+    assert(!text_ok(HEAD "tag " TAG10 ":11:22:33\nend\n"));
+    assert(!text_ok(HEAD "tag " TAG4 "\nflip 1\nend\n"));
+    assert(!text_ok(HEAD VOL "tag " TAG4 "\nend\n"));
     assert(!text_ok(HEAD VOL "flip 1\nend\n"));
+}
+
+static void test_tag_scan(void)
+{
+    TagSeen s = {0};
+    assert(!tag_look(&s, "", 100));
+    assert(tag_look(&s, TAG4, 200));
+    // left there, it is one approach, however long the scan was paused
+    assert(!tag_look(&s, TAG4, 1400) && !tag_look(&s, TAG4, 60000));
+    // gone for less than 2 s is no new approach
+    assert(!tag_look(&s, "", 61000) && !tag_look(&s, TAG4, 61999));
+    assert(!tag_look(&s, "", 63998) && !tag_look(&s, TAG4, 63999));
+    assert(!tag_look(&s, "", 65999) && tag_look(&s, TAG4, 66000));
+    // another tag is new at once
+    assert(tag_look(&s, TAG7, 66100) && tag_look(&s, TAG4, 66200));
+    // the clock wraps
+    assert(!tag_look(&s, TAG4, UINT32_MAX - 500) && !tag_look(&s, "", 1000) && !tag_look(&s, TAG4, 1100));
 }
 
 // Samples every 100 ms from *now for ms; returns what was said, which is at most one thing.
@@ -1635,7 +1691,9 @@ int main(void)
     test_files();
     test_damaged();
     test_hostile();
-    test_flip_files();
+    test_tags();
+    test_flip_and_tag_files();
+    test_tag_scan();
     test_motion();
     test_buttons();
     test_slots();

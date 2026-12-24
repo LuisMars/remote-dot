@@ -9,6 +9,7 @@ device = CDLL(str(Path(__file__).resolve().parents[1] / "build-sim/device.so"))
 device.tick.restype = c_void_p
 device.touch.restype = device.ui_key.restype = device.device_start.restype = None
 device.device_size.restype = device.listen_key.restype = device.next_skin.restype = None
+device.tag_key.restype = None
 width, height = c_int(), c_int()
 device.device_size(byref(width), byref(height))
 W, H = width.value, height.value
@@ -35,6 +36,8 @@ if "--smoke" in sys.argv:
     for number in (1, 2, 3):
         device.listen_key(number)
     device.next_skin()
+    device.tag_key(True)
+    device.tag_key(False)
     image(40)
     print("Desktop renderer, touch and keyboard simulation passed")
     sys.exit()
@@ -85,6 +88,8 @@ def key_down(event):
         device.listen_key(int(event.keysym))
     elif event.keysym in ("s", "S"):
         device.next_skin()
+    elif event.keysym in ("t", "T", "y", "Y"):
+        device.tag_key(event.keysym in ("t", "T"))
 
 
 root.bind("<KeyPress>", key_down)
@@ -108,7 +113,7 @@ button(100, 190, "↑", "Up")
 button(100, 280, "↓", "Down")
 button(55, 235, "←", "Left")
 button(145, 235, "→", "Right")
-tk.Label(root, text="Arrows, Space (blue) and Backspace (red). 1, 2, 3 are remote presses while listening. S changes skin.",
+tk.Label(root, text="Arrows, Space (blue) and Backspace (red). 1, 2, 3 are remote presses while listening. S changes skin, T and Y touch a known and a new tag.",
          bg="black", fg="#adb9c2", font=("sans", 10)).grid(row=1, column=0, columnspan=2, pady=(0, 16))
 last = time.monotonic()
 

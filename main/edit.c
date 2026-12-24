@@ -17,17 +17,21 @@
 #define ROW_H   88
 #define TILE_W  205   // as on the page of named buttons
 #define TILE_H  96
+#define ASK_W   186   // a remote's tile under the question about a new tag
+#define ASK_H   104
+#define ASK_TALL 216  // and when there are no more than two, with their icons
+#define SKIP_Y  292   // Not now, below them
 
 // The rows of Edit, from the top, then what else can be tapped. A button in a list is B_FIRST and its index.
-enum { R_TEACH, R_ADD, R_NAMED, R_RENAME, R_SENDS, R_FLIP, R_PICK, R_RESTORE, R_DELETE, ROWS };
-enum { E_BACK = ROWS, E_OK, E_CANCEL, E_DELETE, E_AGAIN, E_RENAME, E_REMOVE, E_RETRY, B_FIRST };
+enum { R_TEACH, R_ADD, R_NAMED, R_RENAME, R_SENDS, R_FLIP, R_LINK, R_UNLINK, R_PICK, R_RESTORE, R_DELETE, ROWS };
+enum { E_BACK = ROWS, E_OK, E_CANCEL, E_DELETE, E_AGAIN, E_RENAME, E_REMOVE, E_RETRY, E_SKIP, B_FIRST };
 
 typedef enum {
     OFF, MENU, FULL, NAME_BUTTON, NAME_REMOTE, RENAME_REMOTE, RENAME_BUTTON,
-    NAMED, ONE, PICK, CONFIRM, BUSY, FAILED, RESULT
+    NAMED, ONE, PICK, CONFIRM, BUSY, FAILED, RESULT, TAG_WAIT, TAG_OFFER
 } State;
 
-typedef enum { OP_RENAME, OP_RENAME_BUTTON, OP_SENDS, OP_FLIP, OP_DELETE_BUTTON, OP_DELETE, OP_RESTORE } Op;
+typedef enum { OP_RENAME, OP_RENAME_BUTTON, OP_SENDS, OP_FLIP, OP_DELETE_BUTTON, OP_DELETE, OP_RESTORE, OP_LINK, OP_UNLINK } Op;
 
 static struct {
     State state;
@@ -46,6 +50,16 @@ static struct {
     int at, count;           // where removed was; how many remotes there were before a restore
     const char *result, *note;
     char said[64];
+    // tags
+    bool unlink;                 // the question is about the tags, not a deletion
+    char tag[TAG_MAX];           // the one being linked
+    char unlinked[TAGS_MAX][TAG_MAX];
+    Remote *owner;               // had the tag before, and is saved after the new one
+    bool moving;                 // that second save is the one out
+    bool offered, linked;        // asked about a new tag; and whether it got linked
+    State under;                 // what the question is over, with its remote
+    Remote *under_remote;
+    int under_index, ask_cell, ask_from, ask_y;
 } e;
 
 void edit_reset(void)
@@ -164,6 +178,16 @@ static void run(void)
         remote_remove(r, e.id);
         break;
     case OP_DELETE: job.kind = JOB_DELETE; break;
+    case OP_LINK:
+        if (e.moving) {
+            remote_unlink(e.owner, e.tag);
+            job.remote = e.owner;
+        } else remote_link(r, e.tag);
+        break;
+    case OP_UNLINK:
+        memcpy(e.unlinked, r->tags, sizeof e.unlinked);
+        memset(r->tags, 0, sizeof r->tags);
+        break;
     case OP_RESTORE:
         e.count = screen_library()->count;
         job = (Job){.kind = JOB_RESTORE, .library = screen_library()};
@@ -191,6 +215,9 @@ static void undo(void)
         snprintf(e.id, sizeof e.id, "%s", e.old);
     } else if (e.op == OP_SENDS) r->sends = r->sends == 1 ? 3 : 1;
     else if (e.op == OP_FLIP) r->flip_mute = !r->flip_mute;
+    // the old owner's tag stays gone: the new one is saved with it, and it must open that one
+    else if (e.op == OP_LINK && !e.moving) remote_unlink(r, e.tag);
+    else if (e.op == OP_UNLINK) memcpy(r->tags, e.unlinked, sizeof r->tags);
     else if (e.op == OP_DELETE_BUTTON) {   // back where it was, which is where the page shows it
         memmove(&r->buttons[e.at + 1], &r->buttons[e.at], (size_t)(r->count - e.at) * sizeof r->buttons[0]);
         r->buttons[e.at] = e.removed;
@@ -231,6 +258,80 @@ static void restored(const StoreResult *store)
     result(says, NULL);
 }
 
+// ---- tags ----
+
+static void link_result(const char *says, const char *note, bool linked)
+{
+    e.op = OP_LINK;
+    e.linked = linked;
+    result(says, note);
+}
+
+// Links e.tag to e.remote, if that can be done.
+static void link_tag(void)
+{
+    const Library *lib = screen_library();
+    int used = 0;
+    for (int i = 0; i < TAGS_MAX; i++) used += *e.remote->tags[i] != 0;
+    if (!tag_valid(e.tag)) link_result("This tag cannot be linked", "Phones and bank cards change their ID.", false);
+    else if (remote_linked(e.remote, e.tag)) link_result("Already linked", "This tag opens it already.", false);
+    else if (used == TAGS_MAX) link_result("4 tags is the limit", "Unlink tags to link another.", false);
+    else {
+        e.owner = NULL;
+        for (int i = 0; i < lib->count; i++)
+            if (lib->items[i] != e.remote && remote_linked(lib->items[i], e.tag)) e.owner = lib->items[i];
+        e.moving = false;
+        change(OP_LINK);
+    }
+}
+
+static void linked(void)
+{
+    if (e.owner && !e.moving) {   // saved where it is now; then where it was
+        e.moving = true;
+        e.pending = true;
+        run();
+        return;
+    }
+    if (!e.owner) link_result("Tag linked", NULL, true);
+    else {
+        snprintf(e.said, sizeof e.said, "Tag moved from %s", e.owner->name);
+        link_result(e.said, NULL, true);
+    }
+}
+
+bool edit_protects(void) { return (e.state >= NAME_BUTTON && e.state <= RENAME_BUTTON) || e.state == CONFIRM; }
+
+bool edit_awaits_tag(void) { return e.state == TAG_WAIT; }
+
+void edit_tag(const char *tag)
+{
+    snprintf(e.tag, sizeof e.tag, "%s", tag);
+    link_tag();
+}
+
+bool edit_offer_tag(const char *tag)
+{
+    if (e.offered) return false;
+    e.offered = true;
+    e.under = e.state;
+    e.under_remote = e.remote;
+    e.under_index = e.index;
+    e.ask_cell = e.ask_from = e.ask_y = 0;
+    snprintf(e.tag, sizeof e.tag, "%s", tag);
+    go(TAG_OFFER);
+    return true;
+}
+
+// Not now, or it could not be done: back to what the question was over.
+static void leave_offer(void)
+{
+    e.offered = false;
+    e.remote = e.under_remote;
+    e.index = e.under_index;
+    go(e.under);
+}
+
 // The list of buttons to delete from, or of named ones, if it still has any.
 static void list_or_menu(State list)
 {
@@ -248,6 +349,7 @@ void edit_answer(const Answer *a)
         go(FAILED);
         feel(FEEL_FAILED);
     } else if (e.op == OP_DELETE) forget(a->store.backup_kept);
+    else if (e.op == OP_LINK) linked();
     else if (e.op == OP_RENAME_BUTTON) go(ONE);
     else if (e.op == OP_DELETE_BUTTON) list_or_menu(e.from == ONE ? NAMED : PICK);
     else go(MENU);
@@ -340,9 +442,10 @@ static void typed(Typing t)
 static bool typing(void) { return e.state >= NAME_BUTTON && e.state <= RENAME_BUTTON; }
 static bool listed(void) { return e.state == MENU || e.state == NAMED || e.state == PICK; }
 
-// Asks before deleting the button e.id names, or the remote when it is empty.
-static void ask(void)
+// Asks before deleting the button e.id names, or the remote when it is empty; or before unlinking its tags.
+static void ask(bool unlink)
 {
+    e.unlink = unlink;
     e.from = e.state;
     e.choice = 0;   // Cancel
     go(CONFIRM);
@@ -351,7 +454,8 @@ static void ask(void)
 // Leaves a question or a failure for the screen it came from.
 static void give_up(void)
 {
-    if (e.state == CONFIRM || e.op == OP_DELETE_BUTTON) go(e.from);
+    if (e.state == FAILED && e.offered) leave_offer();
+    else if (e.state == CONFIRM || e.op == OP_DELETE_BUTTON) go(e.from);
     else if (e.op == OP_RENAME_BUTTON) go(ONE);
     else go(MENU);
 }
@@ -381,9 +485,11 @@ static void menu_tap(int what)
     case R_SENDS: change(OP_SENDS); break;
     case R_FLIP: change(OP_FLIP); break;
     case R_RESTORE: change(OP_RESTORE); break;
+    case R_LINK: go(TAG_WAIT); break;
+    case R_UNLINK:
     case R_DELETE:
         *e.id = 0;
-        ask();
+        ask(what == R_UNLINK);
         break;
     default: break;
     }
@@ -392,6 +498,7 @@ static void menu_tap(int what)
 void edit_tap(int what)
 {
     if (listed()) *(e.state == MENU ? &e.menu_y : &e.list_y) = lv_obj_get_scroll_y(e.column);
+    if (e.state == TAG_OFFER) e.ask_y = lv_obj_get_scroll_y(e.column);
     if (typing()) typed(typing_tap(what));
     else if (e.state == MENU) menu_tap(what);
     else if (e.state == NAMED || e.state == PICK) {
@@ -401,7 +508,7 @@ void edit_tap(int what)
             for (int i = 0; i < e.remote->count; i++)
                 if (i == what - B_FIRST) {
                     snprintf(e.id, sizeof e.id, "%s", e.remote->buttons[i].id);
-                    ask();
+                    ask(false);
                 }
         } else edit_button(e.remote, e.index, e.remote->buttons[what - B_FIRST].id);
     } else if (e.state == ONE) {
@@ -412,9 +519,9 @@ void edit_tap(int what)
         } else if (what == E_RENAME) {
             typing_start("Button name", e.id + 2);
             go(RENAME_BUTTON);
-        } else if (what == E_REMOVE) ask();
+        } else if (what == E_REMOVE) ask(false);
     } else if (e.state == CONFIRM) {
-        if (what == E_DELETE) change(*e.id ? OP_DELETE_BUTTON : OP_DELETE);
+        if (what == E_DELETE) change(e.unlink ? OP_UNLINK : *e.id ? OP_DELETE_BUTTON : OP_DELETE);
         else give_up();
     } else if (e.state == FAILED) {
         if (what == E_RETRY) change(e.op);
@@ -423,7 +530,23 @@ void edit_tap(int what)
         if (e.op == OP_DELETE) {
             go(OFF);
             screen_home();
+        } else if (e.op == OP_LINK && e.offered) {
+            if (!e.linked) leave_offer();
+            else {
+                e.offered = false;
+                go(OFF);
+                screen_open(e.index);
+            }
         } else go(MENU);
+    } else if (e.state == TAG_WAIT) {
+        if (what == E_BACK) go(MENU);
+    } else if (e.state == TAG_OFFER) {
+        if (what == E_SKIP) leave_offer();
+        else {
+            e.index = what - B_FIRST;
+            e.remote = screen_library()->items[e.index];
+            link_tag();
+        }
     } else if (e.state == FULL) {
         if (e.from_menu) go(MENU);
         else {
@@ -441,6 +564,12 @@ static bool shown(int row)
     if (row == R_TEACH) return LAYOUTS[e.remote->kind].count > 0;
     if (row == R_NAMED) return named(e.remote) > 0;
     if (row == R_FLIP) return remote_button(e.remote, "mute") != NULL;
+    if (row == R_LINK) return REMOTE_DOT_NFC;
+    if (row == R_UNLINK) {
+        for (int i = 0; REMOTE_DOT_NFC && i < TAGS_MAX; i++)
+            if (*e.remote->tags[i]) return true;
+        return false;
+    }
     return row != R_PICK || e.remote->count > 0;
 }
 
@@ -495,6 +624,30 @@ static void list_key(Key key)
     }
 }
 
+// The remotes two to a row, and Not now below them.
+static void offer_key(Key key)
+{
+    int n = screen_library()->count, at = e.ask_cell;
+    if (key == K_BACK) edit_tap(E_SKIP);
+    else if (key == K_ACTION) edit_tap(at < n ? B_FIRST + at : E_SKIP);
+    else {
+        if (at == n) {
+            if (key == K_UP) at = e.ask_from;
+        } else if (key == K_LEFT && at % 2) at--;
+        else if (key == K_RIGHT && at % 2 == 0 && at + 1 < n) at++;
+        else if (key == K_UP && at >= 2) at -= 2;
+        else if (key == K_DOWN) {
+            if (at + 2 < n) at += 2;
+            else if (at / 2 < (n - 1) / 2) at = n - 1;
+            else e.ask_from = at, at = n;
+        }
+        if (at != e.ask_cell) {
+            e.ask_cell = at;
+            screen_changed();
+        }
+    }
+}
+
 void edit_key(Key key)
 {
     if (e.state == BUSY) return;
@@ -509,6 +662,9 @@ void edit_key(Key key)
             e.choice = key == K_RIGHT || key == K_DOWN;
             screen_changed();
         }
+    } else if (e.state == TAG_OFFER) offer_key(key);
+    else if (e.state == TAG_WAIT) {
+        if (key == K_BACK) edit_tap(E_BACK);
     } else if (key == K_BACK) edit_tap(e.state == FAILED ? E_BACK : E_OK);
     else if (key == K_ACTION) edit_tap(e.state == FAILED ? E_RETRY : E_OK);
 }
@@ -571,6 +727,7 @@ static void menu_screen(void)
         [R_TEACH] = {ICON_EDIT, "Teach buttons"},          [R_ADD] = {ICON_ADD, "Add button"},
         [R_NAMED] = {ICON_LIST, "Named buttons"},          [R_RENAME] = {ICON_RENAME, "Rename remote"},
         [R_PICK] = {ICON_MINUS_SMALL, "Delete a button"},  [R_RESTORE] = {ICON_SD, "Restore from SD"},
+        [R_LINK] = {ICON_TAG, "Link a tag"},               [R_UNLINK] = {ICON_TAG, "Unlink tags"},
         [R_DELETE] = {ICON_TRASH, "Delete remote"},
     };
     char name[LABEL_MAX + 8];
@@ -627,13 +784,56 @@ static void confirm_screen(void)
         if (i) red_rim(o);
         choosable(o);
         lv_obj_set_state(o, LV_STATE_CHECKED, i == e.choice);
-        put_word(o, CHOICES[i].word, &kui_font_name);
+        put_word(o, i && e.unlink ? "Unlink" : CHOICES[i].word, &kui_font_name);
     }
-    title(*e.id ? "Delete button" : "Delete remote");
+    title(e.unlink ? "Unlink tags" : *e.id ? "Delete button" : "Delete remote");
     char question[96];
-    if (*e.id) snprintf(question, sizeof question, "Delete %s?", label_of(e.remote, e.id));
+    if (e.unlink) snprintf(question, sizeof question, "Unlink all tags from %s?", e.remote->name);
+    else if (*e.id) snprintf(question, sizeof question, "Delete %s?", label_of(e.remote, e.id));
     else snprintf(question, sizeof question, "Delete %s and its SD backup?", e.remote->name);
     headline(question);
+}
+
+static void waiting_screen(void)
+{
+    title("Link a tag");
+    lv_obj_t *picture = icon_on(lv_screen_active(), icon(ICON_TAG_LARGE));
+    lv_obj_align(picture, LV_ALIGN_TOP_MID, 0, 96);
+    words("Hold a tag to the\nupper back of the Dot.", &kui_font_name, skin->text, SCREEN_W / 2, 262, 400);
+}
+
+static void offer_screen(void)
+{
+    const Library *lib = screen_library();
+    screen_arrow(E_SKIP);
+    words("New tag. Link it\nto a remote?", &kui_font_button, skin->text, 278, ARROW_Y, 220);
+    e.column = screen_list(ROW_X, 2 * ASK_W + 8);
+    lv_obj_set_height(e.column, SKIP_Y - 8 - (BAR_H + 8));
+    lv_obj_t *chosen = NULL;
+    for (int i = 0; i < lib->count; i++) {
+        const Remote *r = lib->items[i];
+        bool tall = lib->count <= 2;   // or the names need the room
+        int high = tall ? ASK_TALL : ASK_H;
+        lv_obj_t *o = screen_item(e.column, B_FIRST + i, LOOK_KEY, i % 2 * (ASK_W + 8), i / 2 * (high + 8),
+                                  ASK_W, high);
+        choosable(o);
+        lv_obj_t *name;
+        int height = name_text(o, r->name, &kui_font_button, ASK_W - 24, 2, &name);
+        if (!tall) lv_obj_center(name);
+        else {
+            int from = (high - 96 - 10 - height) / 2;
+            lv_obj_align(icon_on(o, kind_icon(r->kind, true)), LV_ALIGN_TOP_MID, 0, from);
+            lv_obj_align(name, LV_ALIGN_TOP_MID, 0, from + 96 + 10);
+        }
+        if (i != e.ask_cell) continue;
+        lv_obj_set_state(o, LV_STATE_CHECKED, true);
+        chosen = o;
+    }
+    lv_obj_t *skip = screen_button(E_SKIP, LOOK_KEY, 126, SKIP_Y, 250, 92);
+    choosable(skip);
+    lv_obj_set_state(skip, LV_STATE_CHECKED, e.ask_cell >= lib->count);
+    put_word(skip, "Not now", &kui_font_name);
+    scroll(e.column, e.ask_y, chosen);
 }
 
 void edit_build(void)
@@ -650,10 +850,15 @@ void edit_build(void)
     }
     if (e.state == RESULT) {   // OK is the way on
         // no arrow here, so the title is in the middle
-        words(e.op == OP_DELETE ? "Delete remote" : "Restore from SD", &kui_font_name, skin->text, SCREEN_W / 2, ARROW_Y, 270);
+        words(e.op == OP_DELETE ? "Delete remote" : e.op == OP_LINK ? "Link a tag" : "Restore from SD",
+              &kui_font_name, skin->text, SCREEN_W / 2, ARROW_Y, 270);
         headline(e.result);
         if (e.note) words(e.note, &kui_font_button, skin->notice, 251, 200, 320);
         put_word(screen_button(E_OK, LOOK_BLUE, 101, 246, 300, 110), "OK", &kui_font_name);
+        return;
+    }
+    if (e.state == TAG_OFFER) {
+        offer_screen();
         return;
     }
     screen_arrow(e.state == FULL ? E_OK : E_BACK);
@@ -665,6 +870,7 @@ void edit_build(void)
         row(NULL, E_RENAME, ICON_RENAME, "Rename", 180, 96, e.row == 1);
         red_rim(row(NULL, E_REMOVE, ICON_TRASH, "Delete", 284, 96, e.row == 2));
     } else if (e.state == CONFIRM) confirm_screen();
+    else if (e.state == TAG_WAIT) waiting_screen();
     else if (e.state == FAILED) {
         headline(e.op == OP_DELETE ? "Could not delete" : "Could not save");
         put_word(screen_button(E_RETRY, LOOK_BLUE, 101, 236, 300, 120), "Try again", &kui_font_name);

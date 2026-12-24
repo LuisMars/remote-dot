@@ -3715,6 +3715,355 @@ static void test_flip_row(void)
     done(true);
 }
 
+// ---- NFC tags ----
+
+#define TAG_A "04:A2:3B:91"
+#define TAG_B "04:A2:3B:91:5C:12:80"
+#define TAG_C "01:02:03:04"
+#define PHONE "08:A2:3B:91"
+
+static Remote *tagged_tv, *tagged_fan;
+
+static void boot_tagged(void)
+{
+    tagged_tv = make(TV, "TV", "power mute vol_up x:Netflix");
+    tagged_fan = make(FAN, "Fan", "power speed_up");
+    bool ok = remote_link(tagged_tv, TAG_A) && remote_link(tagged_fan, TAG_B);
+    assert(ok);
+    Remote *both[] = {tagged_tv, tagged_fan};
+    boot(FINE, 2, both);
+}
+
+static void near(const char *tag)
+{
+    ui_tag(tag);
+    run(20);
+}
+
+static bool on_fan(void) { return says("Fan") && !says("TV") && !says("Edit") && !says("Add"); }
+static bool on_tv(void) { return says("TV") && !says("Fan") && !says("Edit") && !says("Add"); }
+
+static void test_tag_opens(void)
+{
+    boot_tagged();
+    near(TAG_B);   // from Home
+    assert(on_fan() && feels[FEEL_HEARD] == 1 && !feels[FEEL_HERE]);
+    near(TAG_B);   // open already: felt, not heard
+    assert(on_fan() && feels[FEEL_HEARD] == 1 && feels[FEEL_HERE] == 1);
+    near(TAG_A);   // from another remote
+    assert(on_tv() && feels[FEEL_HEARD] == 2);
+    tap_text("More");
+    near(TAG_A);
+    assert(says("Netflix"));   // the page stays
+    near(TAG_B);
+    assert(on_fan() && !jobs);
+
+    // from Edit, its lists, a finished change and the skins
+    static const char *const rows[] = {NULL, "Named buttons", "Delete a button"};
+    for (int i = 0; i < 3; i++) {
+        boot_tagged();
+        open_edit("TV");
+        if (rows[i]) tap_row(rows[i]);
+        near(TAG_B);
+        assert(on_fan());
+    }
+    boot_tagged();
+    tap(PALETTE_X, ARROW_Y);
+    near(TAG_B);
+    assert(on_fan());
+
+    // a finger that was down acts on nothing
+    boot_tagged();
+    tap_text("TV");
+    jobs = 0;
+    Spot s = spot(tagged_tv, 0, "power");
+    touch(s.x, s.y, true);
+    near(TAG_B);
+    touch(s.x, s.y, false);
+    assert(!jobs && on_fan());
+}
+
+static void test_tag_waits(void)
+{
+    // a send answers first
+    boot_tagged();
+    tap_text("TV");
+    jobs = 0;
+    tap_slot(tagged_tv, 0, "vol_up");
+    near(TAG_B);
+    assert(on_tv());
+    sent();
+    assert(on_fan() && jobs == 1);
+
+    // a held button finishes first
+    boot_tagged();
+    tap_text("TV");
+    Spot s = spot(tagged_tv, 0, "vol_up");
+    touch(s.x, s.y, true);
+    run(200);
+    near(TAG_B);
+    sent();
+    assert(on_tv() && out);
+    touch(s.x, s.y, false);
+    sent();
+    assert(on_fan());
+
+    // and Home's sync
+    boot_tagged();
+    tap_text("TV");
+    go_home();
+    assert(last.kind == JOB_SYNC && out);
+    near(TAG_C);
+    assert(!says("New tag"));
+    answer(true);
+    run(20);
+    assert(says("New tag"));
+}
+
+static void test_tag_never_interrupts(void)
+{
+    // teaching
+    boot_tagged();
+    tap_text("Add\nremote");
+    near(TAG_B);
+    assert(!on_fan());
+    boot_tagged();
+    open_edit("TV");
+    tap_row("Teach buttons");
+    assert(last.kind == JOB_LISTEN);
+    near(TAG_B);
+    near(TAG_C);
+    assert(last.kind == JOB_LISTEN && out && !listen_cancels && !says("New tag") && !on_fan());
+
+    // typing
+    boot_tagged();
+    open_edit("TV");
+    tap_row("Rename remote");
+    near(TAG_B);
+    near(TAG_C);
+    assert(field("TV"));
+    go_home();
+    assert(says("Rename remote"));   // and it does not turn up later
+
+    // a delete question
+    tap_row("Delete remote");
+    near(TAG_B);
+    near(TAG_C);
+    assert(says("Delete TV and its SD backup?"));
+    tap_text("Cancel");
+    assert(says("Rename remote"));
+}
+
+static void test_tag_offer(void)
+{
+    boot_tagged();
+    near(PHONE);   // a phone's made-up ID is not offered
+    assert(says("Remotes") && !says("New tag"));
+    near(TAG_C);
+    assert(says("New tag. Link it") && says("TV") && says("Fan") && says("Not now") && feels[FEEL_HEARD] == 1);
+    shot("tag_new");
+    tap_text("Not now");
+    assert(says("Remotes") && !says("New tag") && !jobs);
+    near(TAG_C);
+    assert(!says("New tag"));
+
+    // Not now goes back to where it came from: by the arrow and by red too
+    boot_tagged();
+    open_edit("TV");
+    tap_row("Named buttons");
+    near(TAG_C);
+    go_home();
+    assert(says("Named buttons") && says("Netflix"));
+    near("05:05:05:05");
+    key(K_BACK);
+    assert(says("Netflix") && !says("New tag"));
+    near("06:06:06:06");
+    near("07:07:07:07");   // one question at a time
+    tap_text("Not now");
+    assert(says("Netflix"));
+
+    // linking it: saved, said, and the remote opens
+    boot_tagged();
+    near(TAG_C);
+    tap_text("Fan");
+    assert(last.kind == JOB_SAVE && last.remote == tagged_fan && remote_linked(tagged_fan, TAG_C));
+    done(true);
+    assert(says("Tag linked") && !says("moved"));
+    shot("tag_linked_offer");
+    tap_text("OK");
+    assert(on_fan());
+
+    // by the D-pad: the second remote, then down to Not now and back
+    boot_tagged();
+    near(TAG_C);
+    key(K_RIGHT);
+    shot("tag_new_second");
+    key(K_DOWN);
+    shot("tag_new_not_now");
+    key(K_UP);
+    key(K_ACTION);
+    assert(last.kind == JOB_SAVE && last.remote == tagged_fan);
+    done(false);
+    assert(says("Could not save") && !remote_linked(tagged_fan, TAG_C));
+    tap_text("Try again");
+    done(true);
+    assert(remote_linked(tagged_fan, TAG_C) && says("Tag linked"));
+    key(K_BACK);
+    assert(on_fan());
+    boot_tagged();
+    near(TAG_C);
+    key(K_DOWN);
+    key(K_ACTION);
+    assert(says("Remotes") && !jobs);
+
+    // with nothing to link it to, it is not asked
+    boot(FINE, 0, NULL);
+    near(TAG_C);
+    assert(says("No remotes yet") && !says("New tag"));
+}
+
+// A full house of long names, on the question.
+static void test_tag_offer_full(void)
+{
+    static Remote *many[REMOTES_MAX];
+    for (int i = 0; i < REMOTES_MAX; i++) {
+        char name[LABEL_MAX];
+        snprintf(name, sizeof name, i ? "Remote %d" : "Living room television", i);
+        many[i] = make((Kind)(i % KIND_COUNT == OTHER ? TV : i % KIND_COUNT), name, "power");
+    }
+    boot(FINE, REMOTES_MAX, many);
+    near(TAG_C);
+    shot("tag_new_many");
+    for (int i = 0; i < 8; i++) key(K_DOWN);
+    shot("tag_new_many_end");
+}
+
+static void link_row(const char *remote)
+{
+    if (!says("Delete remote")) open_edit(remote);
+    tap_row("Link a tag");
+    assert(says("Hold a tag"));
+}
+
+static void test_tag_link(void)
+{
+    boot_tagged();
+    open_edit("TV");
+    lv_obj_scroll_to_view(lv_obj_get_parent(find_label(lv_screen_active(), "Unlink tags")), LV_ANIM_OFF);
+    shot("edit_tag_rows");
+    tap_row("Link a tag");
+    assert(says("Hold a tag") && !jobs);
+    shot("tag_waiting");
+    go_home();
+    assert(says("Link a tag"));   // back in Edit
+    tap_row("Link a tag");
+    key(K_BACK);
+    assert(says("Link a tag") && !jobs);
+
+    tap_row("Link a tag");
+    near(TAG_C);
+    assert(last.kind == JOB_SAVE && last.remote == tagged_tv && remote_linked(tagged_tv, TAG_C));
+    done(true);
+    assert(says("Tag linked") && !says("moved") && !out);
+    shot("tag_linked");
+    tap_text("OK");
+    assert(says("Edit TV"));
+
+    // moving: the new one is saved, then the old one
+    link_row("TV");
+    near(TAG_B);
+    assert(last.kind == JOB_SAVE && last.remote == tagged_tv && remote_linked(tagged_tv, TAG_B));
+    done(true);
+    assert(last.kind == JOB_SAVE && last.remote == tagged_fan && !remote_linked(tagged_fan, TAG_B) && out);
+    done(true);
+    assert(says("Tag moved from Fan") && !out);
+    shot("tag_moved");
+    key(K_ACTION);
+    assert(says("Edit TV"));
+
+    // the old one's save fails: the tag stays moved, and can be saved again
+    boot_tagged();
+    link_row("Fan");
+    near(TAG_A);
+    done(true);
+    done(false);
+    assert(says("Could not save") && !remote_linked(tagged_tv, TAG_A) && remote_linked(tagged_fan, TAG_A));
+    tap_text("Try again");
+    assert(last.kind == JOB_SAVE && last.remote == tagged_tv);
+    done(true);
+    assert(says("Tag moved from TV"));
+
+    // the new one's save fails: nothing changed
+    boot_tagged();
+    link_row("Fan");
+    near(TAG_A);
+    done(false);
+    assert(says("Could not save") && remote_linked(tagged_tv, TAG_A) && !remote_linked(tagged_fan, TAG_A));
+    key(K_BACK);
+    assert(says("Edit Fan"));
+
+    // what cannot be done
+    boot_tagged();
+    link_row("TV");
+    near(TAG_A);
+    assert(says("Already linked") && !jobs);
+    shot("tag_already");
+    tap_text("OK");
+    link_row("TV");
+    near(PHONE);
+    assert(says("This tag cannot be linked") && !jobs && !remote_linked(tagged_tv, PHONE));
+    shot("tag_cannot");
+    tap_text("OK");
+    bool full = remote_link(tagged_tv, "0A:00:00:01") && remote_link(tagged_tv, "0A:00:00:02") &&
+                remote_link(tagged_tv, "0A:00:00:03");
+    assert(full);
+    link_row("TV");
+    near(TAG_B);
+    assert(says("4 tags is the limit") && !jobs && remote_linked(tagged_fan, TAG_B));
+    shot("tag_full");
+
+    // a job still out when the tag arrives: handled after it
+    boot_tagged();
+    tap_text("TV");
+    go_home();
+    assert(last.kind == JOB_SYNC && out);
+    link_row("TV");
+    near(TAG_C);
+    assert(last.kind == JOB_SYNC && says("Hold a tag"));
+    answer(true);
+    run(20);
+    assert(last.kind == JOB_SAVE && remote_linked(tagged_tv, TAG_C));
+    done(true);
+}
+
+static void test_tag_unlink(void)
+{
+    Remote *r = make(TV, "TV", "power");
+    boot(FINE, 1, &r);
+    open_edit("TV");
+    assert(says("Link a tag") && !says("Unlink"));
+    bool ok = remote_link(r, TAG_A) && remote_link(r, TAG_C);
+    assert(ok);
+    go_home();
+    answer(true);
+    open_edit("TV");
+    tap_row("Unlink tags");
+    assert(says("Unlink all tags from TV?") && says("Cancel") && !jobs);
+    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Cancel")), skin->blue));
+    shot("tag_unlink");
+    key(K_ACTION);
+    assert(says("Unlink tags") && remote_linked(r, TAG_A));
+    tap_row("Unlink tags");
+    near(TAG_B);   // a question is not interrupted
+    tap_text("Unlink");
+    assert(last.kind == JOB_SAVE && !remote_linked(r, TAG_A) && !remote_linked(r, TAG_C));
+    done(false);
+    assert(says("Could not save") && remote_linked(r, TAG_A) && remote_linked(r, TAG_C));
+    tap_text("Try again");
+    done(true);
+    assert(says("Edit TV") && !says("Unlink") && !*r->tags[0] && !*r->tags[1]);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -3795,6 +4144,13 @@ int main(int argc, char **argv)
     test_face_down_mutes();
     test_face_down_ignored();
     test_flip_row();
+    test_tag_opens();
+    test_tag_waits();
+    test_tag_never_interrupts();
+    test_tag_offer();
+    test_tag_offer_full();
+    test_tag_link();
+    test_tag_unlink();
 
     puts("UI tests passed");
     lv_deinit();

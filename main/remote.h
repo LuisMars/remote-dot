@@ -11,12 +11,16 @@ typedef enum { TV, SOUNDBAR, FAN, LIGHTS, OTHER, KIND_COUNT } Kind;   // AC is a
 #define REMOTES_MAX 16
 #define BUTTONS_MAX 48
 #define LABEL_MAX 25   // bytes, NUL included
+#define TAGS_MAX 4
+#define TAG_MAX  32    // bytes of a tag's ID, NUL included, as KODE_TAG_ID_MAX
+#define TAG_GONE_MS 2000   // away this long, a tag counts again
 
 // A slot id, or "x:" and the name the user gave it. count is 1 or 2; next is not saved.
 typedef struct { char id[LABEL_MAX + 2]; uint8_t count, next; Signal signal[2]; } Button;
 // About 100 KB: keep it static or on the heap.
 typedef struct { char file[9]; Kind kind; char name[LABEL_MAX]; uint32_t order; uint8_t sends;
     bool flip_mute;                // laid face down it sends Mute, and again turned back
+    char tags[TAGS_MAX][TAG_MAX];   // "" when free
     int count; Button buttons[BUTTONS_MAX]; } Remote;
 
 typedef enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_ACTION, K_BACK, K_NONE } Key;   // back is red, action is blue
@@ -41,6 +45,16 @@ Button *remote_button(Remote *r, const char *id);                    // NULL whe
 bool remote_set(Remote *r, const char *id, const Signal *s, int count);
 bool remote_remove(Remote *r, const char *id);
 const Signal *button_next(Button *b);                                // alternates when count is 2
+// An NFC tag's ID as "04:A2:3B:91": 4, 7 or 10 bytes. A 4-byte one that starts 08 is random, and not valid.
+bool tag_valid(const char *tag);
+bool remote_link(Remote *r, const char *tag);     // false when full or not valid
+bool remote_unlink(Remote *r, const char *tag);   // false when it was not linked
+bool remote_linked(const Remote *r, const char *tag);
+
+// What a scan for tags has seen. Zero to start.
+typedef struct { char id[TAG_MAX]; uint32_t seen_ms; } TagSeen;
+// One look of the scan, which found tag, or "" for none. true when the tag has just come near.
+bool tag_look(TagSeen *s, const char *tag, uint32_t now_ms);
 // Writes NUL-terminated text and returns its length without the NUL; 0 if it does not fit.
 size_t remote_format(const Remote *r, char *out, size_t cap);
 // false for anything damaged, leaving r cleared. r->file is cleared too: set it afterwards.

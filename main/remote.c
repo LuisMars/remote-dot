@@ -608,6 +608,55 @@ static void put(Writer *w, const char *format, ...)
     else w->len += (size_t)n;
 }
 
+bool tag_valid(const char *tag)
+{
+    size_t len = strlen(tag), bytes = (len + 1) / 3;
+    if (len % 3 != 2 || (bytes != 4 && bytes != 7 && bytes != 10)) return false;
+    for (size_t i = 0; i < len; i++) {
+        char c = tag[i];
+        if (i % 3 == 2 ? c != ':' : !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return false;
+    }
+    return bytes != 4 || strncmp(tag, "08", 2);   // phones and bank cards make those up each time
+}
+
+static int tag_at(const Remote *r, const char *tag)
+{
+    for (int i = 0; i < TAGS_MAX; i++)
+        if (!strcmp(r->tags[i], tag)) return i;
+    return -1;
+}
+
+bool remote_linked(const Remote *r, const char *tag) { return *tag && tag_at(r, tag) >= 0; }
+
+bool remote_link(Remote *r, const char *tag)
+{
+    if (!tag_valid(tag)) return false;
+    if (remote_linked(r, tag)) return true;
+    int at = tag_at(r, "");
+    if (at < 0) return false;
+    snprintf(r->tags[at], sizeof r->tags[at], "%s", tag);
+    return true;
+}
+
+bool remote_unlink(Remote *r, const char *tag)
+{
+    if (!remote_linked(r, tag)) return false;
+    memset(r->tags[tag_at(r, tag)], 0, sizeof r->tags[0]);
+    return true;
+}
+
+bool tag_look(TagSeen *s, const char *tag, uint32_t now_ms)
+{
+    if (!*tag) {
+        if (now_ms - s->seen_ms >= TAG_GONE_MS) *s->id = 0;
+        return false;
+    }
+    bool fresh = strcmp(s->id, tag) != 0;
+    snprintf(s->id, sizeof s->id, "%s", tag);
+    s->seen_ms = now_ms;
+    return fresh;
+}
+
 size_t remote_format(const Remote *r, char *out, size_t cap)
 {
     Writer w = {out, cap, 0, false};
@@ -615,6 +664,8 @@ size_t remote_format(const Remote *r, char *out, size_t cap)
         LAYOUTS[r->kind].id, r->name, (unsigned long)r->order, r->sends);
     // only when used, so that a remote without them stays readable by version 1.0
     if (r->flip_mute) put(&w, "flip 1\n");
+    for (int i = 0; i < TAGS_MAX; i++)
+        if (*r->tags[i]) put(&w, "tag %s\n", r->tags[i]);
     for (int i = 0; i < r->count; i++) {
         const Button *b = &r->buttons[i];
         put(&w, "button %s\n", b->id);
@@ -708,7 +759,7 @@ static bool parse_header(Remote *r, Span *text)
     return true;
 }
 
-// The lines a file may have before its buttons: whether it mutes face down.
+// The lines a file may have before its buttons: whether it mutes face down, then its tags.
 static bool parse_extras(Remote *r, Span *text)
 {
     Span rest = *text, line;
@@ -716,6 +767,15 @@ static bool parse_extras(Remote *r, Span *text)
         if (!is(line, "0") && !is(line, "1")) return false;
         r->flip_mute = is(line, "1");
         *text = rest;
+    }
+    int n = 0;
+    for (rest = *text; next_line(&rest, &line) && skip(&line, "tag "); *text = rest) {
+        char tag[TAG_MAX] = {0};
+        if (n == TAGS_MAX || line.len >= sizeof tag) return false;
+        memcpy(tag, line.p, line.len);
+        // a NUL inside the line would cut it short
+        if (strlen(tag) != line.len || remote_linked(r, tag) || !remote_link(r, tag)) return false;
+        n++;
     }
     return true;
 }

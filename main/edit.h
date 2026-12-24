@@ -13,6 +13,13 @@ void edit_button(Remote *r, int index, const char *id);   // and the screen of o
 void edit_add_button(Remote *r, bool fresh, int index, bool from_menu, const char *name);
 void edit_new_remote(Remote *r);        // a new remote, ours to free: its name, then its first button's
 
+// NFC tags. A tag must not interrupt typing or a question; Link a tag waits for one; and about one that
+// nobody knows the question which remote it is for is asked over whatever is shown.
+bool edit_protects(void);
+bool edit_awaits_tag(void);
+void edit_tag(const char *tag);          // while edit_awaits_tag()
+bool edit_offer_tag(const char *tag);    // false when it is being asked about another
+
 void edit_answer(const Answer *answer);   // to JOB_SAVE, JOB_DELETE and JOB_RESTORE while edit_on()
 
 // While edit_on() only.

@@ -6,6 +6,10 @@
 #include "motion.h"
 #include "store.h"
 
+#ifndef REMOTE_DOT_NFC   // the build without it has no reader and no tag rows
+#define REMOTE_DOT_NFC 1
+#endif
+
 // The logical canvas. The Dot is used turned on its side, so its IR window points away from the user.
 #define SCREEN_W 502
 #define SCREEN_H 410
@@ -26,7 +30,7 @@ void cancel_listen(void);  // JOB_LISTEN then answers with cancelled set, and wi
 bool ir_ready(void);       // false until the link to the infrared hardware is up: a listen hears nothing yet
 
 typedef enum { FEEL_PRESS, FEEL_SENT, FEEL_FAILED, FEEL_WAITING, FEEL_HEARD, FEEL_AGAIN, FEEL_LEARNED,
-               FEEL_UNCLEAR, FEEL_DONE, FEEL_IDLE } Feel;
+               FEEL_UNCLEAR, FEEL_DONE, FEEL_HERE, FEEL_IDLE } Feel;   // HERE: heard, without a sound
 void feel(Feel what);      // the spec's feedback table; never blocks. FEEL_IDLE turns the LED off
 
 void ui_start(void);
@@ -35,4 +39,5 @@ void ui_key(Key key, bool pressed);
 void ui_answer(const Answer *answer);
 void ui_motion(Motion what);   // the Dot was laid on its face or turned back
 bool ui_wants_motion(void);    // whether the accelerometer is worth reading
+void ui_tag(const char *tag);  // an NFC tag came near
 void ui_skin(int index);    // in use at once, and stored when the worker is free

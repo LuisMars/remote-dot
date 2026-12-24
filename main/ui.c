@@ -25,6 +25,7 @@
 #define CANCEL_MS   1200   // or for a listen to stop, which takes up to a second
 #define UNMUTE_MS   3000   // turned back while a job runs, the second Mute waits no longer than this
 #define ITEMS       (BUTTONS_MAX + 8)
+#define ASKED_MAX   32   // new tags remembered as asked about
 #define TITLE_X     (ARROW_X + 52)   // right after the arrow's target
 #define SHRINK      3     // how far a button's edges draw in under the finger
 #define EASE_MS     80    // and take to come back
@@ -69,6 +70,11 @@ static struct {
         bool sending;       // the send that mutes is out
         uint32_t unmute_by; // turned back, and the send that unmutes is due
     } flip;
+    struct {
+        char due[TAG_MAX];                // one that came near, to be acted on; "" for none
+        char asked[ASKED_MAX][TAG_MAX];   // new ones asked about, so that none is asked twice
+        int asks;
+    } tag;
     Key lit_key;   // lit: a button lit for a key, or for a press that waits
     lv_obj_t *lit;
 } ui;
@@ -920,9 +926,61 @@ static void remote_key(Key key)
     act(&item, key, true, lv_tick_get());
 }
 
-// ---- face down ----
-
 static bool on_remote(void) { return ui.loaded && !ui.home && !ui.skins && !teach_on() && !edit_on(); }
+
+// ---- NFC tags ----
+
+static bool never(void) { return teach_on() || (edit_on() && edit_protects()); }
+
+static void open_tagged(int index)
+{
+    bool shown = on_remote() && ui.index == index;
+    feel(shown ? FEEL_HERE : FEEL_HEARD);
+    ui.idle_at = 0;   // or an earlier send's would turn this light off
+    if (shown) return;
+    edit_reset();
+    ui.skins = false;
+    open_remote(index);
+}
+
+// Acts on the tag that came near, once nothing else is going on.
+static void tag_step(void)
+{
+    if (!*ui.tag.due || !ui.loaded || ui.busy >= 0 || ui.send.held || ui.waiting.on) return;
+    char tag[TAG_MAX];
+    memcpy(tag, ui.tag.due, sizeof tag);
+    *ui.tag.due = 0;
+    if (never()) return;
+    if (edit_on() && edit_awaits_tag()) {
+        feel(FEEL_HEARD);
+        edit_tag(tag);
+        return;
+    }
+    for (int i = 0; i < ui.library.count; i++)
+        if (remote_linked(ui.library.items[i], tag)) {
+            open_tagged(i);
+            return;
+        }
+    // a phone's made-up ID is not worth a question
+    if (!ui.library.count || !tag_valid(tag)) return;
+    int kept = ui.tag.asks < ASKED_MAX ? ui.tag.asks : ASKED_MAX;
+    for (int i = 0; i < kept; i++)
+        if (is(ui.tag.asked[i], tag)) return;
+    if (!edit_offer_tag(tag)) return;
+    memcpy(ui.tag.asked[ui.tag.asks++ % ASKED_MAX], tag, sizeof tag);
+    feel(FEEL_HEARD);
+    ui.message_until = 0;
+}
+
+void ui_tag(const char *tag)
+{
+    if (ui.dirty) build();
+    if (never()) return;   // nor is it kept for later
+    snprintf(ui.tag.due, sizeof ui.tag.due, "%s", tag);
+    tag_step();
+}
+
+// ---- face down ----
 
 // Whether r's Mute may be sent by turning the Dot; where it is among r's buttons, or -1.
 static int flip_button(const Remote *r) { return r->flip_mute ? find_button(r, "mute") : -1; }
@@ -1054,7 +1112,8 @@ void ui_answer(const Answer *answer)
                                                       (answer->kind == JOB_LISTEN ? CANCEL_MS : WAIT_MS)))
             send_press(&ui.waiting.item, ui.waiting.key, ui.waiting.held, ui.waiting.since);
     }
-    unmute();   // before Home's sync takes the worker
+    unmute();   // these two before Home's sync takes the worker
+    tag_step();
     if (ui.home) sync();
     keep_skin();
 }
@@ -1087,6 +1146,7 @@ void ui_tick(void)
     if (edit_on()) edit_tick();
     if (teach_on()) teach_tick();
     unmute();
+    tag_step();
     keep_skin();
     if (passed(ui.idle_at)) {
         ui.idle_at = 0;

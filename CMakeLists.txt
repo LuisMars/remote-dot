@@ -30,6 +30,15 @@ else()
     set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
 endif()
 
+# NFC tags open remotes. The reader's code includes ST's RFAL, under ST's own licence (see NOTICE.md):
+# -DREMOTE_DOT_NFC=OFF builds the app without it.
+option(REMOTE_DOT_NFC "Open remotes with NFC tags" ON)
+if(REMOTE_DOT_NFC)
+    list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.nfc")
+elseif(NOT DEFINED SDKCONFIG)
+    set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig")   # its own, so that the two builds do not share one
+endif()
+
 if(NOT DEFINED PROJECT_VER)
     set(PROJECT_VER "1.0.0")
 endif()

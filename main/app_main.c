@@ -27,15 +27,20 @@ KODE_APP_MANIFEST("Remote Dot", "tools");
 #define SEND_GAP_MS 25       // silence between copies
 #define REPEAT_MS   110      // the least time from one send to the next, so that holds are paced
 #define MOTION_MS   100      // ten samples a second: enough to time the half second of lying face down
+// A look for a tag keeps the reader's field up for NFC_WINDOW_MS, then it rests: about one look every 1.2 s,
+// which is soon enough for a tag held to the Dot and leaves the field off five sixths of the time.
+#define NFC_WINDOW_MS 200
+#define NFC_REST_MS   1000
 #define STACK_BYTES (12 * 1024)   // LVGL draws here, and learner_feed takes 1 KB
 
 static QueueHandle_t jobs, answers;
 static atomic_bool cancelled;
+static bool listening;   // the receiver is at work, in the Active Object's view
 
 void submit(Job job)
 {
     // cleared here, not by the worker, so that a cancel made before the listen starts still counts
-    if (job.kind == JOB_LISTEN) atomic_store(&cancelled, false);
+    if (job.kind == JOB_LISTEN) atomic_store(&cancelled, false), listening = true;
     BaseType_t sent = xQueueSend(jobs, &job, 0);
     configASSERT(sent == pdTRUE);   // one job outstanding
 }
@@ -73,6 +78,7 @@ static const Cue CUES[] = {
     [FEEL_LEARNED] = {TOUCH_1, {1047, 1319, 1568}, GREEN, 800},
     [FEEL_UNCLEAR] = {TOUCH_2, {784}, AMBER, 1500},
     [FEEL_DONE]    = {TOUCH_1, {1047, 1319, 1047, 1568}, GREEN, 1200},
+    [FEEL_HERE]    = {TOUCH_1, {0}, GREEN, 600},
 };
 
 static struct {
@@ -266,6 +272,7 @@ static void take_answer(void)
     static Answer a;   // over 1 KB
     if (xQueueReceive(answers, &a, 0) != pdTRUE) return;
     // a cancel wins, even one that came after the worker had heard or answered
+    if (a.kind == JOB_LISTEN) listening = false;
     if (a.kind == JOB_LISTEN && atomic_load(&cancelled)) a.ok = false, a.cancelled = true;
     ui_answer(&a);
 }
@@ -313,6 +320,42 @@ static void sample(const kode_sys_imu_answer_t *a)
     if (what) ui_motion(what);
 }
 
+// ---- tags ----
+
+#if REMOTE_DOT_NFC
+#if !CONFIG_KODEOS_NFC
+#error "the NFC reader is not configured: delete sdkconfig and build again"
+#endif
+
+static struct {
+    TagSeen seen;
+    bool asked, none;   // a look is under way; no reader is fitted
+    uint32_t at;        // when the last look ended
+} nfc;
+
+// The answer to one look. Only the tag's ID is read; nothing is written to it.
+static void nfc_answer(const kode_sys_nfc_read_answer_t *a)
+{
+    nfc.asked = false;
+    nfc.at = lv_tick_get();
+    if (a->rc == KODE_IO_ERROR) nfc.none = true;
+    if (a->rc != KODE_OK && a->rc != KODE_TIMEOUT) return;   // the reader was busy: nothing was seen either way
+    char id[TAG_MAX] = "";
+    if (a->rc == KODE_OK && a->tag.uid_len * 3 <= TAG_MAX)
+        for (int i = 0; i < a->tag.uid_len; i++)
+            snprintf(id + 3 * i, sizeof id - 3 * (size_t)i, "%02X:", a->tag.uid[i]);
+    if (*id) id[strlen(id) - 1] = 0;
+    if (tag_look(&nfc.seen, id, nfc.at)) ui_tag(id);
+}
+
+// Looks only while the screen is on, and not while the receiver listens.
+static void nfc_step(App *me)
+{
+    if (sense.parked || nfc.none || nfc.asked || listening || lv_tick_elaps(nfc.at) < NFC_REST_MS) return;
+    nfc.asked = kode_sys_nfc_read_tag(&me->super, NFC_WINDOW_MS) == KODE_OK;
+}
+#endif
+
 static void turn(App *me)
 {
     if (kscreen_set_rotation(&me->screen, LV_DISPLAY_ROTATION_270) != KODE_OK) {
@@ -337,6 +380,9 @@ static QState running(App *me, const QEvt *e)
             cue_step();
             ui_tick();
             sense_step(me);
+#if REMOTE_DOT_NFC
+            nfc_step(me);
+#endif
         } else {
             turn(me);
         }
@@ -354,6 +400,9 @@ static QState running(App *me, const QEvt *e)
         kscreen_park(&me->screen, ((const DisplayParkEvt *)e)->seq);
         break;
     case IMU_SAMPLE_RSP_SIG: sample((const kode_sys_imu_answer_t *)e); break;
+#if REMOTE_DOT_NFC
+    case NFC_READ_RSP_SIG: nfc_answer((const kode_sys_nfc_read_answer_t *)e); break;
+#endif
     case POWER_CRITICAL_SIG: kscreen_critical(&me->screen, (const PowerCriticalEvt *)e); break;
     case BUTTON_EVT_SIG: {
         static const Key keys[] = {

@@ -109,6 +109,7 @@ const lv_image_dsc_t *icon(Icon which)
         [ICON_LIST] = &list_40,             [ICON_SD] = &sd_40,
         [ICON_TRASH] = &trash_40,           [ICON_PALETTE] = &palette_40,
         [ICON_CHECK] = &check_30,          [ICON_MORE] = &more_40,
+        [ICON_TAG] = &tag_40,               [ICON_TAG_LARGE] = &tag_96,
     };
     return icons[which];
 }

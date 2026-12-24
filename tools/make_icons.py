@@ -443,6 +443,11 @@ def lock(p):
     p.line((24, 31), (24, 35), w=.8, ink=0)
 
 
+def tag_(p):   # a label with its hole, for NFC tags; not the trademark
+    p.line((6, 8), (24, 6), (43, 25), (25, 43), (7, 24), closed=True)
+    p.ring(15.5, 16, 3.5, w=.9)
+
+
 # ---- kinds of remote ----
 
 def tv(p):
@@ -543,7 +548,7 @@ ICONS = [
     (usb, WORD), (hdmi, WORD), (picture, WORD), (sound, WORD), (eco, WORD), (dry, WORD), (lock, WORD),
     (tv, KIND), (soundbar, KIND), (fan, KIND), (bulb, KIND), (other, KIND),
     (pencil, WORD), (trash, WORD), (keyboard, WORD), (list_, WORD), (sd, WORD), (palette, WORD),
-    (chevron, (30,)), (check, (30,)),
+    (chevron, (30,)), (check, (30,)), (tag_, (96, 40)),
 ]
 
 

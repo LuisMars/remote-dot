@@ -10,6 +10,8 @@ Turn a Kode Dot into the remote for your TV, soundbar, fan and lights. Hold it s
 - **Adapts to what you teach.** Only taught buttons appear, and they grow to fill the screen. Less-used ones move to a second page when they do not fit.
 - **Uses the real buttons.** On a TV, the D-pad sends the arrows, blue sends OK and red sends Back. Without arrows, the D-pad changes volume and channel.
 - **Takes extra buttons.** Name any other button with the on-screen keyboard and teach it.
+- **Opens with a tag.** Link an NFC tag to a remote, then touch it with the upper back of the Dot.
+- **Mutes face down.** If you turn it on for a remote, laying the Dot on its face sends Mute, and turning it back sends Mute again.
 - **Keeps your remotes.** Up to 16, saved on the Dot and copied to a microSD card when one is inserted.
 
 ## Limits
@@ -37,6 +39,8 @@ idf.py build
 
 The first build fetches Kode SDK v0.1.5. Before installing, check that `build/flash_args` lists a single image at `0x1a00000`. Never run `erase-flash`, because it removes KodeOS.
 
+NFC uses STMicroelectronics code with its own licence (see [NOTICE.md](NOTICE.md)). `idf.py -DREMOTE_DOT_NFC=OFF build` leaves it out. If a build stops because the NFC reader is not configured, delete the old `sdkconfig` and build again.
+
 ## Test without a Dot
 
 After one `idf.py reconfigure`, which fetches the libraries:
@@ -47,7 +51,7 @@ After one `idf.py reconfigure`, which fetches the libraries:
 ./simulator.sh          # a window to try the app in
 ```
 
-In the window, keys 1 to 3 play three different signals.
+In the window, keys 1 to 3 play three different signals, T touches the TV's tag and Y a new one.
 
 ## Licence
 
