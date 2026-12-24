@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A file is written as .tmp and then moved over .txt, so that a good copy is on the volume at every step.
+// A failed call never counts as "no file": nothing is deleted or overwritten on the strength of one.
+#include "store.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "kode.h"
+
+#define FLASH "flash/remote_dot"
+#define SD "sd/remote_dot"
+// The longest remote_format can give is under 300 KB: 48 buttons of two signals of 512 durations.
+#define TEXT_MAX (300 * 1024)
+#define PATH_MAX_LEN 40   // "flash/remote_dot/xxxxxxxx.txt" and room to spare
+
+typedef enum { FOUND, ABSENT, BAD, FAILED } State;   // BAD: read, but not a remote
+typedef struct { char file[9]; bool txt, tmp; } Entry;
+
+static void path_of(char path[PATH_MAX_LEN], const char *dir, const char *file, const char *end)
+{
+    snprintf(path, PATH_MAX_LEN, "%s/%.8s.%s", dir, file, end);
+}
+
+static State there(const char *path)
+{
+    if (kode_file_exists(path)) return FOUND;
+    return *kode_error() ? FAILED : ABSENT;
+}
+
+// A copy of the file's bytes, to be freed; NULL unless the state is FOUND.
+static uint8_t *copy_file(const char *path, uint32_t *len, State *state)
+{
+    const uint8_t *bytes = kode_file_read_bytes(path, len);
+    if (!bytes) {
+        *state = there(path) == ABSENT ? ABSENT : FAILED;
+        return NULL;
+    }
+    uint8_t *copy = malloc(*len ? *len : 1);
+    if (copy) memcpy(copy, bytes, *len);
+    *state = copy ? FOUND : FAILED;
+    return copy;
+}
+
+static State read_remote(const char *dir, const char *file, const char *end, Remote *r)
+{
+    char path[PATH_MAX_LEN];
+    path_of(path, dir, file, end);
+    uint32_t len;
+    const uint8_t *bytes = kode_file_read_bytes(path, &len);
+    if (!bytes) return there(path) == ABSENT ? ABSENT : FAILED;
+    if (!remote_parse(r, (const char *)bytes, len)) return BAD;
+    snprintf(r->file, sizeof r->file, "%.8s", file);
+    return FOUND;
+}
+
+// Replaces <file>.txt in dir. scratch is overwritten.
+static bool put(const char *dir, const char *file, const void *data, uint32_t len, Remote *scratch)
+{
+    char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
+    path_of(txt, dir, file, "txt");
+    path_of(tmp, dir, file, "tmp");
+    State old = there(txt);
+    if (old == FAILED) return false;
+    if (old == ABSENT) {
+        // a complete .tmp is then the only copy: put it in place before writing over that name
+        State left = read_remote(dir, file, "tmp", scratch);
+        if (left == FAILED) return false;
+        if (left == FOUND) {
+            if (!kode_file_move(tmp, txt)) return false;
+            old = FOUND;
+        }
+    }
+    if (!kode_file_write_bytes(tmp, data, len)) return false;
+    if (old == FOUND && !kode_file_delete(txt)) return false;
+    return kode_file_move(tmp, txt);
+}
+
+static bool remove_file(const char *path)
+{
+    return kode_file_delete(path) || there(path) == ABSENT;
+}
+
+// The .tmp goes first: left behind alone, it would bring the remote back.
+static bool remove_remote(const char *dir, const char *file)
+{
+    char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
+    path_of(txt, dir, file, "txt");
+    path_of(tmp, dir, file, "tmp");
+    return remove_file(tmp) && remove_file(txt);
+}
+
+static bool is_name(const char *file)
+{
+    return strspn(file, "0123456789abcdef") == 8;
+}
+
+// Every remote file name in the folder, gathered before anything changes it: a change moves the pages.
+static bool scan(const char *dir, Entry **out, int *count)
+{
+    Entry *entries = NULL;
+    int n = 0, room = 0;
+    for (uint32_t skip = 0;;) {
+        const kode_file_list_t *list = kode_file_list_from(dir, skip);
+        if (*kode_error()) goto failed;
+        for (uint32_t i = 0; i < list->count; i++) {
+            const char *name = list->entries[i].name;
+            if (list->entries[i].is_folder || strlen(name) != 12 || !is_name(name)) continue;
+            bool txt = !strcmp(name + 8, ".txt"), tmp = !strcmp(name + 8, ".tmp");
+            if (!txt && !tmp) continue;
+            int at = 0;
+            while (at < n && memcmp(entries[at].file, name, 8)) at++;
+            if (at == n) {
+                if (n == room) {
+                    Entry *more = realloc(entries, (size_t)(room + 32) * sizeof *more);
+                    if (!more) goto failed;
+                    entries = more;
+                    room += 32;
+                }
+                entries[n] = (Entry){0};
+                memcpy(entries[n++].file, name, 8);
+            }
+            entries[at].txt |= txt;
+            entries[at].tmp |= tmp;
+        }
+        skip += list->count;
+        if (!list->more || !list->count) break;
+    }
+    *out = entries;
+    *count = n;
+    return true;
+failed:
+    free(entries);
+    *out = NULL;
+    *count = 0;
+    return false;
+}
+
+// Deals with a .tmp left by an interrupted write. false when it may hold data and could not be moved or read.
+static bool recover(const char *dir, Entry *e, Remote *scratch)
+{
+    if (!e->tmp) return true;
+    char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
+    path_of(txt, dir, e->file, "txt");
+    path_of(tmp, dir, e->file, "tmp");
+    State left = read_remote(dir, e->file, "tmp", scratch);
+    if (left == FAILED) return false;
+    if (e->txt) {
+        // stale, unless it is the only good copy
+        if (left != FOUND || read_remote(dir, e->file, "txt", scratch) == FOUND) kode_file_delete(tmp);
+    } else if (left == BAD) {
+        kode_file_delete(tmp);
+    } else if (left == FOUND) {
+        if (!kode_file_move(tmp, txt)) return false;
+        e->txt = true;
+        e->tmp = false;
+    }
+    return true;
+}
+
+// The remote of an entry: its .txt, or the .tmp that could not be moved into place.
+static State read_entry(const char *dir, const Entry *e, Remote *r)
+{
+    State state = read_remote(dir, e->file, e->txt ? "txt" : "tmp", r);
+    return state == BAD && !e->txt ? ABSENT : state;
+}
+
+// Keeps lib sorted and at most cap long. *spare comes back holding whatever was left out, or NULL.
+static void insert(Library *lib, int cap, Remote **spare)
+{
+    Remote *r = *spare;
+    int at = lib->count;
+    while (at && (r->order < lib->items[at - 1]->order ||
+                  (r->order == lib->items[at - 1]->order && strcmp(r->file, lib->items[at - 1]->file) < 0)))
+        at--;
+    if (at >= cap) return;
+    *spare = lib->count == cap ? lib->items[--lib->count] : NULL;
+    memmove(&lib->items[at + 1], &lib->items[at], (size_t)(lib->count - at) * sizeof lib->items[0]);
+    lib->items[at] = r;
+    lib->count++;
+}
+
+// false when there is no card. With a card that has no usable folder, *failed is set too.
+static bool card_ready(bool *failed)
+{
+    if (kode_file_create_folder(SD)) return true;
+    if (kode_file_exists("sd")) *failed = true;
+    return false;
+}
+
+static Entry *scan_card(int *count, Remote *scratch, bool *failed)
+{
+    Entry *entries;
+    if (!scan(SD, &entries, count)) *failed = true;
+    for (int i = 0; i < *count; i++)
+        if (!recover(SD, &entries[i], scratch)) *failed = true;
+    return entries;
+}
+
+static bool backup_outside(const Library *lib, const Entry *entries, int count, Remote *scratch)
+{
+    for (int i = 0; i < count; i++) {
+        int at = 0;
+        while (at < lib->count && strcmp(lib->items[at]->file, entries[i].file)) at++;
+        if (at == lib->count && read_entry(SD, &entries[i], scratch) == FOUND) return true;
+    }
+    return false;
+}
+
+void store_new_file(char file[9])
+{
+    for (int tries = 0; tries < 16; tries++) {
+        snprintf(file, 9, "%08" PRIx32, kode_random(0, UINT32_MAX));
+        char path[PATH_MAX_LEN];
+        bool used = false;
+        const char *const ends[] = {"txt", "tmp"};
+        for (int i = 0; i < 2 && !used; i++) {
+            path_of(path, FLASH, file, ends[i]);
+            used = there(path) != ABSENT;
+            // a card that cannot be asked, or is not there, does not block the name
+            path_of(path, SD, file, ends[i]);
+            used = used || there(path) == FOUND;
+        }
+        if (!used) return;
+    }
+}
+
+StoreResult store_load(Library *lib)
+{
+    StoreResult result = {.ok = true};
+    kode_file_create_folder(FLASH);   // if it is not there afterwards, the listing fails
+    Entry *entries;
+    int count;
+    if (!scan(FLASH, &entries, &count)) result.ok = false;
+    Remote *spare = NULL;
+    for (int i = 0; i < count; i++) {
+        if (!spare && !(spare = calloc(1, sizeof *spare))) {
+            result.ok = false;
+            free(entries);
+            return result;
+        }
+        if (!recover(FLASH, &entries[i], spare)) result.ok = false;
+        State state = read_entry(FLASH, &entries[i], spare);
+        if (state == FOUND) insert(lib, REMOTES_MAX, &spare);
+        else if (state == BAD) result.damaged++;
+        else if (state == FAILED) result.ok = false;
+    }
+    free(spare);
+    free(entries);
+    StoreResult synced = store_sync(lib);
+    result.backup_failed = synced.backup_failed;
+    result.can_restore = synced.can_restore;
+    return result;
+}
+
+StoreResult store_save(const Remote *r)
+{
+    StoreResult result = {0};
+    char *text = malloc(TEXT_MAX);
+    Remote *scratch = calloc(1, sizeof *scratch);
+    // never replace a file with text that could not be loaded again
+    size_t len = text && scratch && is_name(r->file) ? remote_format(r, text, TEXT_MAX) : 0;
+    if (len && remote_parse(scratch, text, len)) {
+        kode_file_create_folder(FLASH);
+        result.ok = put(FLASH, r->file, text, (uint32_t)len, scratch);
+        if (result.ok && card_ready(&result.backup_failed))
+            result.backup_failed = !put(SD, r->file, text, (uint32_t)len, scratch);
+    }
+    free(scratch);
+    free(text);
+    return result;
+}
+
+StoreResult store_sync(const Library *lib)
+{
+    StoreResult result = {.ok = true};
+    if (!card_ready(&result.backup_failed)) return result;
+    Remote *scratch = calloc(1, sizeof *scratch);
+    if (!scratch) {
+        result.ok = false;
+        result.backup_failed = true;
+        return result;
+    }
+    int count;
+    Entry *entries = scan_card(&count, scratch, &result.backup_failed);
+    for (int i = 0; i < lib->count; i++) {
+        const char *file = lib->items[i]->file;
+        char path[PATH_MAX_LEN];
+        path_of(path, FLASH, file, "txt");
+        uint32_t len, old_len;
+        State state, old_state;
+        uint8_t *data = copy_file(path, &len, &state);
+        if (state == FAILED) {
+            result.ok = false;
+            result.backup_failed = true;
+        }
+        // a damaged flash file never replaces a backup
+        if (data && remote_parse(scratch, (const char *)data, len)) {
+            path_of(path, SD, file, "txt");
+            uint8_t *old = copy_file(path, &old_len, &old_state);
+            bool same = old && old_len == len && !memcmp(old, data, len);
+            free(old);
+            if (old_state == FAILED || (!same && !put(SD, file, data, len, scratch))) result.backup_failed = true;
+        }
+        free(data);
+    }
+    result.can_restore = backup_outside(lib, entries, count, scratch);
+    free(entries);
+    free(scratch);
+    return result;
+}
+
+StoreResult store_restore(Library *lib)
+{
+    StoreResult result = {0};
+    if (!card_ready(&result.backup_failed)) return result;
+    Remote *spare = calloc(1, sizeof *spare);
+    char *text = malloc(TEXT_MAX);
+    if (!spare || !text) {
+        free(spare);
+        free(text);
+        return result;
+    }
+    result.ok = true;
+    kode_file_create_folder(FLASH);
+    int count;
+    Entry *entries = scan_card(&count, spare, &result.backup_failed);
+
+    Library found = {0};
+    for (int i = 0; i < count; i++) {
+        char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
+        path_of(txt, FLASH, entries[i].file, "txt");
+        path_of(tmp, FLASH, entries[i].file, "tmp");
+        State a = there(txt), b = there(tmp);
+        if (a == FAILED || b == FAILED) result.ok = false;
+        if (a != ABSENT || b != ABSENT) continue;
+        if (!spare && !(spare = calloc(1, sizeof *spare))) {
+            result.ok = false;
+            break;
+        }
+        State state = read_entry(SD, &entries[i], spare);
+        if (state == FOUND) insert(&found, REMOTES_MAX - lib->count, &spare);
+        else if (state == FAILED) result.backup_failed = true;
+    }
+    if (!spare) spare = calloc(1, sizeof *spare);
+
+    for (int i = 0; i < found.count; i++) {
+        Remote *r = found.items[i];
+        size_t len = spare ? remote_format(r, text, TEXT_MAX) : 0;
+        if (len && put(FLASH, r->file, text, (uint32_t)len, spare)) {
+            insert(lib, REMOTES_MAX, &r);
+        } else {
+            result.ok = false;
+        }
+        free(r);   // NULL once it is in the library
+    }
+    if (spare) result.can_restore = backup_outside(lib, entries, count, spare);
+    free(entries);
+    free(text);
+    free(spare);
+    return result;
+}
+
+StoreResult store_delete(const Remote *r)
+{
+    StoreResult result = {0};
+    if (!is_name(r->file)) return result;
+    result.ok = remove_remote(FLASH, r->file);
+    // while the remote is still on flash, its backup stays
+    if (result.ok && card_ready(&result.backup_failed)) result.backup_failed = !remove_remote(SD, r->file);
+    return result;
+}

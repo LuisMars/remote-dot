@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Remotes on internal storage, one text file each, with a backup on the microSD card.
+// The calls block, so they belong in a worker task.
+#pragma once
+
+#include "remote.h"
+
+typedef struct { int count; Remote *items[REMOTES_MAX]; } Library;   // items from calloc, sorted by order, then file
+
+// ok: the internal storage part worked. damaged: files store_load skipped and kept.
+// backup_failed: a card is in and a copy failed. can_restore: the card has a remote the library lacks.
+typedef struct { bool ok; int damaged; bool backup_failed, can_restore; } StoreResult;
+
+void store_new_file(char file[9]);             // 8 random lowercase hex digits, unused on flash and SD
+StoreResult store_load(Library *lib);          // lib starts zeroed; creates the folder, recovers, loads, syncs
+StoreResult store_save(const Remote *r);       // flash, then SD
+StoreResult store_sync(const Library *lib);    // flash to SD where missing or different
+StoreResult store_restore(Library *lib);       // SD to flash, only files not on flash; not ok without a card
+StoreResult store_delete(const Remote *r);     // flash and SD

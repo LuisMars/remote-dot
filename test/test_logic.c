@@ -5,7 +5,16 @@
 #include <string.h>
 
 #include "ir_signal.h"
+#include "kode.h"
 #include "remote.h"
+#include "store.h"
+
+// fake_kode.c
+void fake_reset(void);
+void fake_card(bool in);
+void fake_fail(int n, bool forever);
+int fake_calls(void);
+void fake_real(const char *path, char *out, size_t cap);
 
 #define feed(X, t) learner_feed(&l, (X).us, (X).n, (t))
 
@@ -414,6 +423,426 @@ static void test_layouts(void)
     }
 }
 
+static void put_file(const char *path, const char *text)
+{
+    char real[256];
+    fake_real(path, real, sizeof real);
+    FILE *f = fopen(real, "wb");
+    assert(f && fputs(text, f) >= 0 && !fclose(f));
+}
+
+// The file's text, or NULL when there is none. Good until the next call.
+static const char *file_text(const char *path)
+{
+    static char text[4096];
+    char real[256];
+    fake_real(path, real, sizeof real);
+    FILE *f = fopen(real, "rb");
+    if (!f) return NULL;
+    text[fread(text, 1, sizeof text - 1, f)] = 0;
+    fclose(f);
+    return text;
+}
+
+static bool has(const char *path) { return file_text(path) != NULL; }
+
+static bool holds(const char *path, const char *text)
+{
+    const char *found = file_text(path);
+    return found && !strcmp(found, text);
+}
+
+static void make_folders(void)
+{
+    assert(kode_file_create_folder("flash/remote_dot"));
+    kode_file_create_folder("sd/remote_dot");
+}
+
+static void fresh(void)
+{
+    fake_reset();
+    make_folders();
+}
+
+#define F(n) "flash/remote_dot/" n
+#define S(n) "sd/remote_dot/" n
+#define A "0000000a"
+#define B "0000000b"
+#define TEXT(name, order) "remote-dot 1\nkind tv\nname " name "\norder " order "\nsends 1\n" VOL "end\n"
+#define CUT "remote-dot 1\nkind tv\nname Cut\n"
+#define OLD TEXT("Old", "1")
+#define NEW TEXT("New", "1")
+
+static const Remote *sample(const char *file, const char *name, uint32_t order)
+{
+    static Remote r;
+    Signal s = {3, {9000, 4500, 560}};
+    r = (Remote){.kind = TV, .order = order, .sends = 1};
+    strcpy(r.file, file);
+    strcpy(r.name, name);
+    assert(remote_set(&r, "vol_up", &s, 1));
+    return &r;
+}
+
+static void drop(Library *lib)
+{
+    for (int i = 0; i < lib->count; i++) free(lib->items[i]);
+    memset(lib, 0, sizeof *lib);
+}
+
+static StoreResult reload(Library *lib)
+{
+    drop(lib);
+    return store_load(lib);
+}
+
+static void wipe_flash(const char *file)
+{
+    char path[64], real[256];
+    const char *const ends[] = {"txt", "tmp"};
+    for (int i = 0; i < 2; i++) {
+        snprintf(path, sizeof path, "flash/remote_dot/%s.%s", file, ends[i]);
+        fake_real(path, real, sizeof real);
+        remove(real);
+    }
+}
+
+// Exactly one remote, called Old or New, with its button.
+static void old_or_new(const Library *lib)
+{
+    assert(lib->count == 1 && !strcmp(lib->items[0]->file, A) && lib->items[0]->count == 1);
+    assert(!strcmp(lib->items[0]->name, "Old") || !strcmp(lib->items[0]->name, "New"));
+}
+
+static void test_store_basics(void)
+{
+    static Library lib;
+    fake_reset();
+    StoreResult result = store_load(&lib);
+    assert(result.ok && !result.damaged && !result.backup_failed && !result.can_restore && !lib.count);
+
+    result = store_save(sample(A, "Old", 1));
+    assert(result.ok && !result.backup_failed);
+    assert(holds(F(A ".txt"), OLD) && holds(S(A ".txt"), OLD));
+    assert(!has(F(A ".tmp")) && !has(S(A ".tmp")));
+    assert(reload(&lib).ok);
+    old_or_new(&lib);
+    assert(lib.items[0]->order == 1 && lib.items[0]->kind == TV && lib.items[0]->sends == 1);
+
+    // a remote that could not be loaded again is not saved over the good one
+    Remote *bad = lib.items[0];
+    bad->name[0] = 0;
+    assert(!store_save(bad).ok);
+    assert(holds(F(A ".txt"), OLD) && holds(S(A ".txt"), OLD));
+    strcpy(bad->name, "Old");
+    strcpy(bad->file, "../x");
+    assert(!store_save(bad).ok);
+
+    // sorted by order, then file
+    assert(store_save(sample(B, "Two", 1)).ok && store_save(sample("0000000c", "Zero", 0)).ok);
+    assert(reload(&lib).ok && lib.count == 3);
+    assert(!strcmp(lib.items[0]->name, "Zero") && !strcmp(lib.items[1]->file, A) && !strcmp(lib.items[2]->file, B));
+    drop(&lib);
+
+    char file[9];
+    store_new_file(file);
+    assert(strlen(file) == 8 && strspn(file, "0123456789abcdef") == 8);
+}
+
+static void test_store_recovery(void)
+{
+    static Library lib;
+    const char *const dirs[] = {"flash/remote_dot/", "sd/remote_dot/"};
+    for (int d = 0; d < 2; d++) {
+        char txt[64], tmp[64];
+        snprintf(txt, sizeof txt, "%s" A ".txt", dirs[d]);
+        snprintf(tmp, sizeof tmp, "%s" A ".tmp", dirs[d]);
+
+        fresh();
+        put_file(tmp, OLD);
+        assert(reload(&lib).ok);
+        assert(holds(txt, OLD) && !has(tmp) && lib.count == !d);
+
+        fresh();
+        put_file(tmp, CUT);
+        assert(reload(&lib).ok && !lib.count && !has(tmp) && !has(txt));
+
+        fresh();
+        put_file(txt, OLD);
+        put_file(tmp, NEW);
+        assert(reload(&lib).ok && !has(tmp));
+        if (!d) assert(holds(txt, OLD));
+
+        // a complete tmp is not deleted when its txt is damaged
+        fresh();
+        put_file(txt, CUT);
+        put_file(tmp, NEW);
+        assert(reload(&lib).ok && holds(txt, CUT) && holds(tmp, NEW));
+    }
+
+    // only our own names are touched
+    const char *const other[] = {F("notes.tmp"), F("0000000A.tmp"), F("0000000a.bak"), F("00000000a.txt"), S("x.tmp")};
+    fresh();
+    for (int i = 0; i < 5; i++) put_file(other[i], "junk");
+    StoreResult result = reload(&lib);
+    assert(result.ok && !result.damaged && !lib.count);
+    for (int i = 0; i < 5; i++) assert(holds(other[i], "junk"));
+    drop(&lib);
+}
+
+static void test_store_damaged(void)
+{
+    static Library lib;
+    fresh();
+    put_file(F(A ".txt"), CUT);
+    put_file(F(B ".txt"), OLD);
+    put_file(S(A ".txt"), NEW);
+    StoreResult result = reload(&lib);
+    assert(result.ok && result.damaged == 1 && lib.count == 1 && !strcmp(lib.items[0]->file, B));
+    assert(holds(F(A ".txt"), CUT) && holds(S(A ".txt"), NEW));
+    assert(store_sync(&lib).ok && holds(S(A ".txt"), NEW));
+    assert(store_restore(&lib).ok && holds(F(A ".txt"), CUT) && holds(S(A ".txt"), NEW) && lib.count == 1);
+
+    // even a library entry whose flash file went bad does not replace its backup
+    put_file(F(B ".txt"), CUT);
+    assert(!store_sync(&lib).backup_failed && holds(S(B ".txt"), OLD));
+    drop(&lib);
+}
+
+static void test_store_card(void)
+{
+    static Library lib;
+    fake_reset();
+    fake_card(false);
+    StoreResult result = store_load(&lib);
+    assert(result.ok && !result.backup_failed && !result.can_restore);
+    result = store_save(sample(A, "Old", 1));
+    assert(result.ok && !result.backup_failed);
+    assert(!store_restore(&lib).ok);
+    assert(reload(&lib).ok && lib.count == 1);
+    fake_card(true);
+    result = store_sync(&lib);
+    assert(result.ok && !result.backup_failed && !result.can_restore && holds(S(A ".txt"), OLD));
+
+    // an outdated copy is replaced
+    put_file(S(A ".txt"), NEW);
+    assert(!store_sync(&lib).backup_failed && holds(S(A ".txt"), OLD));
+
+    // delete removes both copies
+    result = store_delete(lib.items[0]);
+    assert(result.ok && !result.backup_failed && !has(F(A ".txt")) && !has(S(A ".txt")));
+    drop(&lib);
+
+    // without a card the backup stays, and is offered once the card is back
+    fresh();
+    assert(store_save(sample(A, "Old", 1)).ok);
+    fake_card(false);
+    result = store_delete(sample(A, "Old", 1));
+    assert(result.ok && !result.backup_failed && !has(F(A ".txt")) && holds(S(A ".txt"), OLD));
+    fake_card(true);
+    result = reload(&lib);
+    assert(result.ok && result.can_restore && !lib.count);
+    drop(&lib);
+}
+
+static void test_store_restore(void)
+{
+    static Library lib;
+    fresh();
+    put_file(S(A ".txt"), OLD);
+    put_file(S(B ".txt"), TEXT("Two", "2"));
+    put_file(S("0000000c.txt"), CUT);
+    StoreResult result = reload(&lib);
+    assert(result.ok && result.can_restore && !lib.count);
+
+    char file[9];
+    store_new_file(file);
+    assert(strcmp(file, A) && strcmp(file, B));
+    assert(store_save(sample("0000000d", "Mine", 3)).ok);
+    assert(holds(S(A ".txt"), OLD) && holds(S(B ".txt"), TEXT("Two", "2")) && holds(S("0000000c.txt"), CUT));
+
+    assert(reload(&lib).can_restore && lib.count == 1);
+    result = store_restore(&lib);
+    assert(result.ok && !result.can_restore && lib.count == 3);
+    assert(!strcmp(lib.items[0]->file, A) && !strcmp(lib.items[1]->file, B) && !strcmp(lib.items[2]->name, "Mine"));
+    assert(holds(F(A ".txt"), OLD) && !has(F("0000000c.txt")) && holds(S("0000000c.txt"), CUT));
+
+    // what is on flash is never changed, in the library or not
+    put_file(S(A ".txt"), NEW);
+    drop(&lib);
+    assert(store_restore(&lib).ok && holds(F(A ".txt"), OLD));
+    drop(&lib);
+
+    // 30 backups: the listing takes two pages, and restore stops at 16, lowest order first
+    fresh();
+    for (int i = 0; i < 30; i++) {
+        char path[64], text[256];
+        snprintf(path, sizeof path, S("%08x.txt"), i);
+        snprintf(text, sizeof text, "remote-dot 1\nkind tv\nname R\norder %d\nsends 1\nend\n", 29 - i);
+        put_file(path, text);
+    }
+    assert(store_restore(&lib).ok && lib.count == 16);
+    for (int i = 0; i < 16; i++) assert(lib.items[i]->order == (uint32_t)i);
+    assert(reload(&lib).can_restore && lib.count == 16);
+    assert(store_restore(&lib).ok && lib.count == 16 && !has(F("00000000.txt")));
+    drop(&lib);
+}
+
+static void test_store_many(void)
+{
+    static Library lib;
+    fresh();
+    for (int i = 0; i < 30; i++) {
+        char path[64], text[256];
+        snprintf(path, sizeof path, F("%08x.txt"), i);
+        snprintf(text, sizeof text, "remote-dot 1\nkind tv\nname R\norder %d\nsends 1\nend\n", i < 10 ? 100 : i);
+        put_file(path, text);
+    }
+    assert(reload(&lib).ok && lib.count == 16);
+    // orders 10..25, then nothing of order 100
+    for (int i = 0; i < 16; i++) assert(lib.items[i]->order == (uint32_t)(10 + i));
+    for (int i = 0; i < 30; i++) {
+        char path[64];
+        snprintf(path, sizeof path, F("%08x.txt"), i);
+        assert(has(path));
+    }
+    // 30 damaged files are all seen
+    for (int i = 0; i < 30; i++) {
+        char path[64];
+        snprintf(path, sizeof path, F("%08x.txt"), i);
+        put_file(path, CUT);
+    }
+    assert(reload(&lib).damaged == 30 && !lib.count);
+}
+
+typedef enum { SAVE, SYNC, LOAD, DELETE, RESTORE, OPS } Op;
+
+// The state each operation starts from: the one remote, somewhere.
+static void prepare(Op op)
+{
+    fresh();
+    put_file(F(A ".txt"), OLD);
+    put_file(S(A ".txt"), OLD);
+    if (op == SYNC) put_file(F(A ".txt"), NEW);
+    if (op == LOAD) {
+        wipe_flash(A);
+        put_file(F(A ".tmp"), NEW);
+    }
+    if (op == DELETE) put_file(F(A ".tmp"), NEW);
+    if (op == RESTORE) wipe_flash(A);
+}
+
+static StoreResult run(Op op, Library *lib)
+{
+    static Remote kept;
+    static Library mine;
+    drop(&mine);
+    switch (op) {
+    case SAVE: return store_save(sample(A, "New", 1));
+    case SYNC:
+        kept = *sample(A, "New", 1);
+        return store_sync(&(Library){1, {&kept}});
+    case LOAD: return reload(lib);
+    case DELETE: return store_delete(sample(A, "Old", 1));
+    default: return store_restore(&mine);
+    }
+}
+
+// What a clean start finds after op was interrupted.
+static void check_flash(Op op, StoreResult result)
+{
+    static Library lib;
+    StoreResult clean = reload(&lib);
+    assert(clean.ok && !clean.damaged);
+    if (op == DELETE && result.ok) assert(!lib.count);
+    else if (op == DELETE && !lib.count) assert(true);
+    else if (op == RESTORE && !lib.count) assert((!result.ok || result.backup_failed) && clean.can_restore);
+    else old_or_new(&lib);
+    if (op == SAVE && result.ok) assert(!strcmp(lib.items[0]->name, "New"));
+    drop(&lib);
+}
+
+// The card alone still brings the remote back.
+static void check_card(Op op, StoreResult result)
+{
+    static Library lib;
+    if (op == DELETE && result.ok) return;   // a delete that left flash in place keeps the backup
+    wipe_flash(A);
+    drop(&lib);
+    assert(store_restore(&lib).ok);
+    old_or_new(&lib);
+    drop(&lib);
+}
+
+static void test_store_failures(void)
+{
+    static Library lib;
+    for (int op = 0; op < OPS; op++) {
+        for (int forever = 0; forever < 2; forever++) {
+            for (int n = 1;; n++) {
+                StoreResult result = {0};
+                bool reached = false;
+                for (int side = 0; side < 2; side++) {
+                    drop(&lib);
+                    prepare((Op)op);
+                    fake_fail(n, forever);
+                    result = run((Op)op, &lib);
+                    reached = fake_calls() >= n;
+                    fake_fail(0, false);
+                    if (side) check_card((Op)op, result);
+                    else check_flash((Op)op, result);
+                }
+                if (!reached) {
+                    assert(result.ok && !result.backup_failed && n > 3);
+                    break;
+                }
+                assert(n < 100);
+            }
+        }
+    }
+
+    // a failed save, then another that loses power: still one good copy on each side
+    for (int n = 1; n < 25; n++) {
+        for (int m = 1; m < 25; m++) {
+            for (int side = 0; side < 2; side++) {
+                prepare(SAVE);
+                fake_fail(n, false);
+                run(SAVE, &lib);
+                fake_fail(m, true);
+                run(SAVE, &lib);
+                fake_fail(0, false);
+                if (side) check_card(SAVE, (StoreResult){0});
+                else check_flash(SAVE, (StoreResult){0});
+            }
+        }
+    }
+
+    // a first save that fails leaves nothing, or the whole remote
+    for (int forever = 0; forever < 2; forever++) {
+        for (int n = 1; n < 25; n++) {
+            fresh();
+            fake_fail(n, forever);
+            StoreResult result = store_save(sample(A, "New", 1));
+            fake_fail(0, false);
+            StoreResult clean = reload(&lib);
+            assert(clean.ok && !clean.damaged);
+            if (result.ok || lib.count) old_or_new(&lib);
+        }
+    }
+
+    // a failed copy with the card in is reported
+    fresh();
+    bool reported = false;
+    for (int n = 1; n < 25; n++) {
+        fake_fail(n, true);
+        StoreResult result = store_save(sample(A, "New", 1));
+        fake_fail(0, false);
+        if (result.ok && result.backup_failed) reported = true;
+    }
+    assert(reported);
+    drop(&lib);
+}
+
 int main(void)
 {
     test_signals();
@@ -423,6 +852,13 @@ int main(void)
     test_hostile();
     test_buttons();
     test_layouts();
+    test_store_basics();
+    test_store_recovery();
+    test_store_damaged();
+    test_store_card();
+    test_store_restore();
+    test_store_many();
+    test_store_failures();
     puts("logic ok");
     return 0;
 }
