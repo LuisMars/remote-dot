@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// How things look: colours, icons, plain widgets and the faces of a remote's buttons.
+#pragma once
+
+#include "app.h"
+#include "kui_glyphs.h"
+#include "lvgl.h"
+#include <string.h>
+
+// Kode's faces, linked by name: kui.h needs the board's headers, which the simulator has not got.
+LV_FONT_DECLARE(kui_font_title)
+LV_FONT_DECLARE(kui_font_name)
+LV_FONT_DECLARE(kui_font_button)
+
+#define INK    0x141414
+#define TEXT   0xF2ECE2
+#define MUTED  0xC2BAB3
+#define KEY    0x1E1D1C   // an occasional key: dark, with a rim
+#define RIM    0x6A665F
+#define SOLID  0x5C5A56   // rockers and the pad: the keys used most
+#define YELLOW 0xFFAC00
+
+static inline bool is(const char *a, const char *b) { return !strcmp(a, b); }
+
+void faces_init(void);   // draws the icons the kit does not have; call before anything else here
+const lv_image_dsc_t *kind_icon(Kind kind);
+lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h);
+void fill(lv_obj_t *o, uint32_t colour, int radius);
+lv_obj_t *text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width);
+// A name the user chose: at most `lines` lines, then an ellipsis. Returns its height.
+int name_text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width, int lines, lv_obj_t **out);
+// Text on the page, centred on (x, y).
+lv_obj_t *words(const char *s, const lv_font_t *font, uint32_t colour, int x, int y, int width);
+lv_obj_t *image(lv_obj_t *parent, const lv_image_dsc_t *source, uint32_t colour, uint32_t pressed);
+// A button's icon or word in its middle.
+void put_icon(lv_obj_t *o, const lv_image_dsc_t *source, uint32_t colour);
+void put_word(lv_obj_t *o, const char *s, const lv_font_t *font);
+// The quantity a rocker changes, or NULL; up is its top half.
+const char *rocker(const char *id, bool *up);
+// The end of a rocker that meets its other half is squared off, so the two read as one control.
+void square_end(lv_event_t *e);
+void face(lv_obj_t *o, const Slot *slot);
+int find(const Placed *p, int n, const char *id);
+// The arrows and OK sit on one cross-shaped plate.
+bool pad(const Placed *p, int n);
+// What the D-pad has selected on Home: a thick border, which the list and the glass cannot cut off.
+void focusable(lv_obj_t *o);
