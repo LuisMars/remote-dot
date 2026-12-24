@@ -16,6 +16,8 @@
 #define ECHO_MS    400    // two presses that match stay on the button for this long
 #define FRAME_MIN  11     // and shorter ones are nothing
 #define PART_US    6000   // the wave stops at a longer space
+#define SILENT_MS  10000  // of listening with nothing heard, and the prompt takes turns with what may be wrong,
+#define TURN_MS    2500   // each this long
 #define PROMPT_X   164    // the bar, right of the arrow's target
 #define PROMPT_W   266
 #define NARROW_W   168    // of it beside "Copy"
@@ -64,6 +66,8 @@ static struct {
     Signal held[2], last;   // what a button still held would send, and the last signal heard (n 0: none new)
     int held_n;
     uint32_t since;         // when the held signal was last heard, or listening began again
+    uint32_t quiet_from;    // the last signal of any kind, or the start of the wait for one
+    int turn;               // what the bar says of the silence, as nothing_heard() gave it
     const char *same;       // the other button that already sends what was just heard, or NULL
     Signal echo[2];         // a learned button's two matching presses
     int echo_step;          // the step they are drawn on, or -1
@@ -150,6 +154,15 @@ static bool still_held(const Signal *s)
     return false;
 }
 
+// 0: the prompt's turn; else what to say of a signal that does not come.
+static int nothing_heard(void)
+{
+    if (!listening()) return 0;
+    uint32_t quiet = lv_tick_elaps(t.quiet_from);
+    if (quiet < SILENT_MS) return 0;
+    return (int)((quiet - SILENT_MS) / TURN_MS % 3 + 1) % 3;
+}
+
 // Lights a step. What was already on its way for the old one is not wanted.
 static void light_step(int step)
 {
@@ -159,6 +172,7 @@ static void light_step(int step)
     if (step == t.echo_step) t.echo_step = -1;
     learner_start(&t.learner, false);
     cancel();
+    t.quiet_from = lv_tick_get();
     t.phase = WALK;
     t.lit = step;
     t.page = t.walk[step].page;
@@ -369,7 +383,8 @@ static void leave(void)
         if (t.had) *taught(t.lit) = t.before;
         else remote_remove(t.remote, id_of(t.lit));
     }
-    if (t.phase == ASK || t.phase == AIM) t.remote->sends = t.sends;   // three was only being tried
+    // three was only being tried, or could not be stored
+    if (t.phase == ASK || t.phase == AIM || t.phase == SAVE_FAILED) t.remote->sends = t.sends;
     t.phase = OFF;
     if (t.fresh && !t.remote->count) {
         if (t.single) {   // back to its name, so that nothing typed is lost
@@ -485,6 +500,7 @@ static void heard(const Answer *a)
     // a cancelled listen may bring what it had heard, which counts only as held
     bool frame = (a->ok || a->cancelled) && a->n < SIGNAL_MAX && signal_set(&s, a->us, a->n) && s.n >= FRAME_MIN;
     t.unwanted = false;
+    if (a->ok && a->n) t.quiet_from = lv_tick_get();
     if (!wanted) {
         if (frame && !still_held(&s)) hold(&s, 1);   // heard too late to be used
         go_on();
@@ -549,6 +565,7 @@ void teach_answer(const Answer *a)
         }
         t.unsaved = false;
         t.stored = true;
+        t.sends = t.remote->sends;
         t.phase = WALK;
         if (t.copied || (!t.test_due && !(t.single && t.echo_step >= 0))) advance();
         else {
@@ -591,7 +608,8 @@ void teach_tick(void)
     end_echo();
     if (t.phase == COPYING && screen_busy() < 0) put_copy();
     bool news = listen();
-    if (ir_ready() != t.ready) t.ready = !t.ready, news = true;
+    if (ir_ready() != t.ready) t.ready = !t.ready, news = true, t.quiet_from = lv_tick_get();
+    if (nothing_heard() != t.turn) t.turn = nothing_heard(), news = true;
     if (news) refresh();   // the screen first, then the light
     if (listening() && t.lamp != FEEL_WAITING && t.lamp != FEEL_AGAIN && passed(t.quiet))
         say(FEEL_WAITING);
@@ -614,6 +632,7 @@ static void picked(Pick result)
     } else {
         t.phase = WALK;
         t.on_copy = false;
+        t.quiet_from = lv_tick_get();
         listen();
     }
     screen_changed();
@@ -661,6 +680,7 @@ void teach_tap(int what)
         screen_changed();
     } else if (what == W_RETRY) {
         t.phase = WALK;
+        t.quiet_from = lv_tick_get();
         listen();
         screen_changed();
     } else if (what == W_SEND) {
@@ -986,6 +1006,12 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
         *colour = skin->muted;
         return ir_ready() ? "One moment..." : "Getting ready...";
     }
+    int silent = nothing_heard();
+    if (silent) {
+        *colour = skin->accent;
+        if (silent == 2) return "Nothing heard.\nIs it infrared?";
+        return t.narrow ? "Aim at the\ntop edge" : "Aim at the top edge";
+    }
     if (t.same) {
         *colour = skin->accent;
         if (same_is_long()) return t.single ? "Same as another" : "Same as a named one";
@@ -1002,13 +1028,19 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
     }
 }
 
-// Beside "Copy" the bar has less room: up to two lines, in the smaller face.
-static void set_two(lv_obj_t *o, const char *s, uint32_t colour)
+// Up to two lines, in the smaller face: beside "Copy", where the bar has less room, and for what is too long.
+static void set_two(lv_obj_t *o, const char *s, uint32_t colour, int width)
 {
     lv_point_t size;
-    lv_text_get_size(&size, s, &kui_font_button, 0, 0, NARROW_W, LV_TEXT_FLAG_NONE);
-    int most = 2 * lv_font_get_line_height(&kui_font_button), high = size.y < most ? size.y : most;
-    lv_obj_set_width(o, NARROW_W);
+    lv_text_get_size(&size, s, &kui_font_button, 0, 0, width, LV_TEXT_FLAG_NONE);
+    int most = 2 * lv_font_get_line_height(&kui_font_button), tight = 0;
+    if (size.y > most) {   // closed up before it is cut
+        tight = -1;
+        lv_text_get_size(&size, s, &kui_font_button, tight, 0, width, LV_TEXT_FLAG_NONE);
+    }
+    int high = size.y < most ? size.y : most;
+    lv_obj_set_width(o, width);
+    lv_obj_set_style_text_letter_space(o, tight, 0);
     lv_obj_set_style_text_font(o, &kui_font_button, 0);
     lv_obj_set_style_text_color(o, lv_color_hex(colour), 0);
     lv_obj_set_pos(o, PROMPT_X, ARROW_Y - high / 2);
@@ -1020,10 +1052,11 @@ static void set_two(lv_obj_t *o, const char *s, uint32_t colour)
 // One line in the bar, smaller and then tighter only if it cannot fit; a name too long even so is cut.
 static void set_line(lv_obj_t *o, const char *s, uint32_t colour)
 {
-    if (t.narrow) {
-        set_two(o, s, colour);
+    if (t.narrow || strchr(s, '\n')) {
+        set_two(o, s, colour, t.narrow ? NARROW_W : PROMPT_W);
         return;
     }
+    lv_obj_set_width(o, PROMPT_W);
     lv_point_t size;
     lv_text_get_size(&size, s, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     const lv_font_t *font = size.x <= PROMPT_W ? &kui_font_name : &kui_font_button;
