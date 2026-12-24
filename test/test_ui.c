@@ -16,11 +16,16 @@ static lv_indev_data_t sample;
 static Job last;
 static int jobs, listen_cancels, feels[FEEL_IDLE + 1];
 static const char *dir;
+static bool out;   // a job is waiting for its answer
+static Library *library;
 
 static Remote *half_restored;
 
 void submit(Job job)
 {
+    assert(!out);   // one outstanding job
+    out = true;
+    if (job.library) library = job.library;
     last = job;
     jobs++;
     if (job.kind == JOB_RESTORE && half_restored) {
@@ -78,6 +83,7 @@ static void key(Key k)
 static void answer(bool ok)
 {
     Answer a = {.kind = last.kind, .ok = ok, .store = {.ok = ok}};
+    out = false;
     ui_answer(&a);
     run(10);
 }
@@ -388,12 +394,14 @@ static Remote *make(Kind kind, const char *name, const char *ids)
 static void boot(StoreResult store, int count, Remote **remotes)
 {
     touch(0, 0, false);
+    out = false;
     ui_start();
     run(20);
     assert(last.kind == JOB_LOAD && last.library);
     for (int i = 0; i < count; i++) last.library->items[i] = remotes[i];
     last.library->count = count;
     Answer a = {.kind = JOB_LOAD, .ok = true, .store = store};
+    out = false;
     ui_answer(&a);
     run(20);
     jobs = listen_cancels = 0;
@@ -915,6 +923,7 @@ static void test_grid(void)
 
 static void test_home(void)
 {
+    out = false;
     ui_start();
     run(20);
     shot("loading");
@@ -927,7 +936,7 @@ static void test_home(void)
     assert(says("Add remote") && !says("Restore") && clickables(lv_screen_active()) == 1);
     shot("home_empty");
     tap_text("Add remote");
-    assert(!jobs && feels[FEEL_PRESS] == 1);
+    assert(!jobs && feels[FEEL_PRESS] == 1 && says("Soundbar"));
 
     boot((StoreResult){.ok = true, .can_restore = true}, 0, NULL);
     assert(says("Restore from SD"));
@@ -958,7 +967,7 @@ static void test_home(void)
         full[i] = make((Kind)(i % KIND_COUNT), names[i % 5], NULL);
     }
     boot((StoreResult){.ok = true, .damaged = 2, .backup_failed = true}, REMOTES_MAX, full);
-    assert(says("2 unreadable") && !says("Add\n"));
+    assert(says("2 unreadable") && says("Add\n"));
     shot("home_full");
     key(K_DOWN);
     for (int i = 0; i < 6; i++) key(K_DOWN);
@@ -1207,6 +1216,474 @@ static void test_long_name(void)
     shot("long_name");
 }
 
+// ---- Adding and teaching ----
+
+static void reply(Answer a)
+{
+    out = false;
+    ui_answer(&a);
+    run(10);
+}
+
+// An NEC frame for code, as a press of the real remote. A valid one proves itself.
+static void press(uint8_t code, bool valid)
+{
+    assert(last.kind == JOB_LISTEN && out);
+    run(400);   // a new press, not the same one held
+    Answer a = {.kind = JOB_LISTEN, .ok = true, .at_ms = lv_tick_get()};
+    uint32_t bits = 0x0000FF00u ^ (uint32_t)code << 16 ^ (uint32_t)(uint8_t)(valid ? ~code : code ^ 0x0F) << 24;
+    a.us[a.n++] = 9000;
+    a.us[a.n++] = 4500;
+    for (int i = 0; i < 32; i++) {
+        a.us[a.n++] = 560;
+        a.us[a.n++] = bits >> i & 1 ? 1690 : 560;
+    }
+    a.us[a.n++] = 560;
+    reply(a);
+}
+
+static void cancelled(void)
+{
+    assert(last.kind == JOB_LISTEN && out);
+    reply((Answer){.kind = JOB_LISTEN, .cancelled = true});
+}
+
+static void saved(bool ok)
+{
+    assert(last.kind == JOB_SAVE && out);
+    if (ok && !last.remote->file[0]) snprintf(last.remote->file, sizeof last.remote->file, "0000abcd");
+    reply((Answer){.kind = JOB_SAVE, .ok = ok, .store = {.ok = ok}});
+}
+
+static void sent(void)
+{
+    assert(last.kind == JOB_SEND && out);
+    answer(true);
+}
+
+// Where the teaching screen puts a slot: everything taught, and one named button, whose cell is Skip.
+static bool teach_spot(Kind kind, const char *id, Spot *found)
+{
+    Remote *t = make(kind, "t", NULL);
+    learn(t, "x:t", 1);
+    bool there = false;
+    for (int page = 0; page < layout_pages_all(t) && !there; page++) {
+        Placed p[PLACED_MAX];
+        int n = layout_place_all(t, page, p);
+        for (int i = 0; i < n && !there; i++) {
+            if (!p[i].slot || strcmp(p[i].slot->id, id)) continue;
+            lv_obj_t *o = object_at(lv_screen_active(), p[i].x, p[i].y, p[i].w, p[i].h);
+            if (o) *found = (Spot){p[i].x + p[i].w / 2, p[i].y + p[i].h / 2, o}, there = true;
+        }
+    }
+    free(t);
+    return there;
+}
+
+// The id of the lit button, or NULL when none is.
+static const char *lit(Kind kind)
+{
+    for (int i = 0; i < LAYOUTS[kind].count; i++) {
+        Spot s;
+        if (teach_spot(kind, LAYOUTS[kind].slots[i].id, &s) && is_colour(s.obj, YELLOW))
+            return LAYOUTS[kind].slots[i].id;
+    }
+    return NULL;
+}
+
+#define LIT(kind, id) assert(lit(kind) && !strcmp(lit(kind), id))
+
+static void tap_taught(Kind kind, const char *id)
+{
+    Spot s;
+    bool there = teach_spot(kind, id, &s);
+    assert(there);
+    tap(s.x, s.y);
+}
+
+// From Home, without remotes unless given, to the first prompt of a new one.
+static void add(const char *kind, int count, Remote **remotes)
+{
+    boot(FINE, count, remotes);
+    tap_text(count ? "Add\n" : "Add remote");
+    tap_text(kind);
+    assert(last.kind == JOB_LISTEN && out);
+}
+
+static void test_add(void)
+{
+    boot(FINE, 0, NULL);
+    tap_text("Add remote");
+    assert(says("TV") && says("Soundbar") && says("Fan") && says("Lights") && !says("Other") && !jobs);
+    shot("add");
+    key(K_RIGHT);
+    key(K_RIGHT);
+    shot("add_focus");
+    key(K_BACK);
+    assert(says("No remotes yet") && !library->count);
+
+    add("TV", 0, NULL);
+    assert(says("Press Volume up") && says("Skip") && feels[FEEL_WAITING] == 1 && jobs == 1);
+    LIT(TV, "vol_up");
+    shot("teach_first");
+
+    // two buttons, saved one at a time
+    press(1, true);
+    assert(last.kind == JOB_SAVE && last.remote->count == 1 && feels[FEEL_LEARNED] == 1);
+    Remote *r = last.remote;
+    assert(r->kind == TV && !strcmp(r->name, "TV") && r->sends == 1 && !r->file[0] && !library->count);
+    assert(remote_button(r, "vol_up"));
+    shot("teach_saving");
+    tap_text("Skip");   // nothing is touched while a save runs
+    saved(true);
+    assert(says("Aim the top edge"));
+    tap_text("Not now");
+    assert(says("Press Power"));
+    LIT(TV, "power");
+    press(2, true);
+    assert(last.kind == JOB_SAVE && last.remote == r && r->count == 2);
+    saved(true);
+    assert(!says("Aim the top edge") && says("Press Input"));
+    LIT(TV, "input");
+    assert(listen_cancels == 0);
+    for (int i = 0; i < 4; i++) {   // on to a half taught page
+        press((uint8_t)(3 + i), true);
+        saved(true);
+    }
+    shot("teach_half_tv");
+    go_home();   // the arrow: Done here
+    assert(listen_cancels == 1 && library->count == 1 && library->items[0] == r && says("TV") && says("Vol"));
+}
+
+static void test_presses(void)
+{
+    add("Fan", 0, NULL);
+    // one that does not check itself is asked for twice
+    press(1, false);
+    assert(says("Press it again") && last.kind == JOB_LISTEN && out && feels[FEEL_AGAIN] == 1);
+    shot("teach_again");
+    press(2, false);
+    assert(says("Press it once more") && feels[FEEL_AGAIN] == 2);
+    shot("teach_once_more");
+    press(3, false);
+    assert(says("Unclear. Try again") && feels[FEEL_UNCLEAR] == 1 && last.kind == JOB_LISTEN && out);
+    shot("teach_unclear");
+    run(400);
+    Answer big = {.kind = JOB_LISTEN, .ok = true, .n = SIGNAL_MAX, .at_ms = lv_tick_get()};
+    for (int i = 0; i < SIGNAL_MAX; i++) big.us[i] = 500;
+    reply(big);
+    assert(says("Too long to copy") && feels[FEEL_UNCLEAR] == 2 && last.kind == JOB_LISTEN && out);
+    shot("teach_too_long");
+    press(1, false);
+    press(1, false);
+    assert(last.kind == JOB_SAVE && remote_button(last.remote, "speed_up")->count == 1);
+
+    // the infrared hardware failing is not the user's doing
+    add("Fan", 0, NULL);
+    reply((Answer){.kind = JOB_LISTEN});
+    assert(says("Infrared is not available") && says("Try again") && !out);
+    shot("teach_no_ir");
+    run(2000);
+    assert(!out);
+    tap_text("Try again");
+    assert(last.kind == JOB_LISTEN && out && says("Press Speed up"));
+}
+
+static void test_skip_and_jump(void)
+{
+    add("TV", 0, NULL);
+    // Skip leaves the slot untaught, and what was on its way for it goes nowhere
+    memset(feels, 0, sizeof feels);
+    tap_text("Skip");
+    LIT(TV, "power");
+    assert(listen_cancels == 1 && says("One moment") && !says("Press"));
+    shot("teach_cancelling");
+    press(1, true);   // it had already been heard
+    assert(last.kind == JOB_LISTEN && out && says("Press Power") && !feels[FEEL_LEARNED]);
+
+    // a tap moves the light, and so does another before the cancel is answered
+    tap_taught(TV, "mute");
+    assert(listen_cancels == 2);
+    tap_taught(TV, "ch_down");
+    assert(listen_cancels == 2);
+    cancelled();
+    assert(says("Press Channel down") && out);
+    press(2, true);
+    Remote *r = last.remote;
+    assert(r->count == 1 && remote_button(r, "ch_down") && !remote_button(r, "vol_up") && !remote_button(r, "mute"));
+    saved(true);
+    tap_text("Not now");
+    LIT(TV, "mute");
+
+    // the D-pad goes on to the second page, whose buttons can be tapped too
+    for (int i = 0; i < 12 && !(lit(TV) && !strcmp(lit(TV), "up")); i++) {
+        key(K_RIGHT);
+        if (says("One moment")) cancelled();
+    }
+    LIT(TV, "up");
+    assert(says("Press Up"));
+    tap_taught(TV, "left");
+    cancelled();
+    assert(says("Press Left"));
+    press(3, true);
+    assert(remote_button(r, "left") && !remote_button(r, "up"));
+    saved(true);
+    LIT(TV, "ok");
+    shot("teach_page2");
+
+    // a taught one can be taught again
+    tap_taught(TV, "left");
+    cancelled();
+    LIT(TV, "left");
+    shot("teach_retaught");
+    const uint16_t before = remote_button(r, "left")->signal[0].us[35];   // the first bit of the code
+    press(0xF0, true);
+    assert(remote_button(r, "left")->signal[0].us[35] != before && r->count == 2);
+    saved(true);
+
+    // a button still held is not taken for the next one
+    LIT(TV, "ok");
+    run(100);
+    Answer held = {.kind = JOB_LISTEN, .ok = true, .at_ms = 0, .n = 67};
+    for (int i = 0; i < 67; i++) held.us[i] = 560;
+    add("TV", 0, NULL);
+    press(1, true);
+    saved(true);
+    tap_text("Not now");
+    held.at_ms = lv_tick_get();
+    reply(held);
+    assert(says("Press Power") && out && last.kind == JOB_LISTEN);
+}
+
+static void test_walk(void)
+{
+    static const char *const names[] = {"TV", "Soundbar", "Fan", "Lights"};
+    for (int k = 0; k < OTHER; k++) {
+        add(names[k], 0, NULL);
+        unsigned seen = 0;
+        for (int i = 0; i < LAYOUTS[k].count; i++) {
+            const char *id = lit((Kind)k);
+            assert(id);
+            int slot = 0;
+            while (strcmp(LAYOUTS[k].slots[slot].id, id)) slot++;
+            assert(!(seen >> slot & 1));
+            seen |= 1u << slot;
+            char prompt[48];
+            snprintf(prompt, sizeof prompt, "Press %s", LAYOUTS[k].slots[slot].label);
+            assert(says(prompt));
+            usable(prompt);
+            tap_text("Skip");
+            cancelled();
+        }
+        assert(says("All done") && says("Finish") && !says("Skip") && !lit((Kind)k) && !out);
+        assert(!feels[FEEL_DONE]);   // nothing was learned
+        tap_text("Finish");
+        assert(says("No remotes yet") && !library->count);
+    }
+
+    // a whole layout, ending with the tune
+    add("Lights", 0, NULL);
+    press(1, true);
+    saved(true);
+    tap_text("Not now");
+    press(2, true);
+    saved(true);
+    press(3, true);
+    saved(true);
+    shot("teach_half");
+    for (int i = 3; i < LAYOUTS[LIGHTS].count; i++) {
+        press((uint8_t)(i + 1), true);
+        saved(true);
+    }
+    assert(says("All done") && feels[FEEL_DONE] == 1 && !out);
+    shot("teach_done");
+    tap_taught(LIGHTS, "off");
+    assert(last.kind == JOB_LISTEN && out && says("Press Off"));
+    key(K_BACK);
+    assert(library->count == 1 && library->items[0]->count == 6 && says("On"));
+}
+
+static void test_done_early(void)
+{
+    add("TV", 0, NULL);
+    go_home();
+    assert(listen_cancels == 1 && says("No remotes yet") && !library->count && jobs == 1);
+    cancelled();
+    assert(last.kind == JOB_SYNC && out);   // nothing was written, and Home does what it does
+    answer(true);
+
+    // the new remote opens, and a press there waits for the cancel
+    add("TV", 0, NULL);
+    press(1, true);
+    saved(true);
+    tap_text("Not now");
+    key(K_BACK);
+    assert(library->count == 1 && out && last.kind == JOB_LISTEN);
+    int before = jobs;
+    key(K_UP);
+    assert(jobs == before);
+    run(900);
+    cancelled();
+    assert(jobs == before + 1 && last.kind == JOB_SEND);
+    sent();
+
+    // an added remote with nothing learned can be taught from its own screen
+    Remote *empty = make(FAN, "Bedroom", "");
+    boot(FINE, 1, &empty);
+    tap_text("Bedroom");
+    tap_text("Learn buttons");
+    assert(says("Press Speed up") && out);
+    press(1, true);
+    assert(last.remote == empty);
+    saved(true);
+    tap_text("Not now");   // its first button, so it is offered the test too
+    go_home();
+    assert(library->count == 1 && library->items[0] == empty && says("Bedroom"));
+}
+
+// Teaches the first button of a new TV and gets to the question.
+static Remote *to_the_test(void)
+{
+    add("TV", 0, NULL);
+    press(1, true);
+    Remote *r = last.remote;
+    saved(true);
+    assert(says("Aim the top edge") && says("Send test") && !out);
+    shot("test_aim");
+    tap_text("Send test");
+    assert(last.kind == JOB_SEND && last.remote == r && last.sends == 1 &&
+           last.signal == &remote_button(r, "vol_up")->signal[0]);
+    sent();
+    assert(says("Did it react?") && says("Yes") && says("No") && says("Send again"));
+    return r;
+}
+
+static void again_twice(Remote *r, int sends)
+{
+    const Signal *signal = last.signal;
+    for (int i = 0; i < 2; i++) {
+        if (i) key(K_UP);
+        else tap_text("Send again");
+        assert(last.kind == JOB_SEND && out && last.sends == sends && last.signal == signal && r->sends == sends);
+        sent();
+        assert(says("Did it react?"));
+    }
+}
+
+static void test_first_test(void)
+{
+    // Yes
+    Remote *r = to_the_test();
+    shot("test_ask");
+    again_twice(r, 1);
+    key(K_ACTION);
+    assert(last.kind == JOB_SAVE && r->sends == 1);
+    saved(true);
+    assert(says("Press Power") && out);
+
+    // No, then Yes
+    r = to_the_test();
+    again_twice(r, 1);
+    tap_text("No");
+    assert(last.kind == JOB_SEND && last.sends == 3 && r->sends == 3);
+    sent();
+    shot("test_ask_thrice");
+    again_twice(r, 3);
+    tap_text("Yes");
+    assert(last.kind == JOB_SAVE && r->sends == 3);
+    saved(true);
+    assert(says("Press Power"));
+
+    // No, No
+    r = to_the_test();
+    again_twice(r, 1);
+    key(K_BACK);
+    sent();
+    again_twice(r, 3);
+    key(K_BACK);
+    assert(r->sends == 1 && !out && says("Learn it again"));
+    shot("test_offer");
+    tap_text("Learn it again");
+    assert(says("Press Volume up") && out && last.kind == JOB_LISTEN);
+    LIT(TV, "vol_up");
+    press(2, true);
+    saved(true);
+    assert(says("Aim the top edge"));   // the new one is tested too
+    key(K_BACK);
+    assert(says("Press Power"));
+
+    // a send that fails can be tried again, and leaving in the middle keeps one send a press
+    add("TV", 0, NULL);
+    press(1, true);
+    r = last.remote;
+    saved(true);
+    key(K_ACTION);
+    answer(false);
+    assert(says("Not sent") && says("Send test"));
+    shot("test_failed");
+    key(K_ACTION);
+    sent();
+    tap_text("No");
+    sent();
+    go_home();
+    assert(r->sends == 1 && library->count == 1);
+}
+
+static void test_save_failed(void)
+{
+    add("TV", 0, NULL);
+    press(1, true);
+    Remote *r = last.remote;
+    saved(false);
+    assert(says("Could not save") && says("Try again") && !out && r->count == 1);
+    shot("teach_save_failed");
+    tap_text("Try again");
+    assert(last.kind == JOB_SAVE && last.remote == r && remote_button(r, "vol_up"));
+    saved(false);
+    key(K_ACTION);
+    saved(true);
+    assert(says("Aim the top edge"));
+
+    // given up on, it is not left looking learned
+    add("TV", 0, NULL);
+    press(1, true);
+    saved(false);
+    go_home();
+    assert(!library->count && says("No remotes yet"));
+    add("TV", 0, NULL);
+    press(1, true);
+    saved(true);
+    tap_text("Not now");
+    press(2, true);
+    r = last.remote;
+    saved(false);
+    key(K_BACK);
+    assert(library->count == 1 && r->count == 1 && remote_button(r, "vol_up"));
+}
+
+static void test_names_and_limit(void)
+{
+    Remote *two[] = {make(TV, "TV", NULL), make(FAN, "Fan", NULL)};
+    two[0]->order = 7;
+    two[1]->order = 3;
+    add("TV", 2, two);
+    press(1, true);
+    assert(!strcmp(last.remote->name, "TV 2") && last.remote->order == 8);
+    saved(true);
+    tap_text("Not now");
+    go_home();
+    assert(library->count == 3 && says("TV 2"));
+
+    Remote *full[REMOTES_MAX];
+    for (int i = 0; i < REMOTES_MAX; i++) full[i] = make(TV, "TV", "power");
+    boot(FINE, REMOTES_MAX, full);
+    tap_text("Add\n");
+    assert(says("16 remotes is the limit") && !says("Soundbar") && !jobs);
+    shot("add_full");
+    key(K_ACTION);
+    assert(says("Remotes") && library->count == REMOTES_MAX);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -1237,8 +1714,15 @@ int main(int argc, char **argv)
     test_grid();
     test_scroll_and_touch_grid();
     test_long_name();
+    test_add();
+    test_presses();
+    test_skip_and_jump();
+    test_walk();
+    test_done_early();
+    test_first_test();
+    test_save_failed();
+    test_names_and_limit();
 
-    assert(!listen_cancels);
     puts("UI tests passed");
     lv_deinit();
     return 0;

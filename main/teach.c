@@ -1,0 +1,671 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "teach.h"
+#include "faces.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define STEPS      16     // no kind has more slots
+#define SENDS_MORE 3
+#define QUIET_MS   300    // frames closer than this are one press, as learner_feed counts them
+#define FRAME_MIN  11     // and shorter ones are nothing
+#define PART_US    6000   // the wave stops at a longer space
+#define PROMPT_X   164    // the bar, right of the arrow's target
+#define PROMPT_W   266
+
+enum {   // what a button does; below STEPS, it is that step of the walk
+    W_DONE = STEPS, W_SKIP, W_KIND, W_OK = W_KIND + OTHER, W_RETRY, W_SEND, W_LATER, W_YES, W_NO, W_AGAIN,
+    W_RELEARN
+};
+
+typedef enum { OFF, CHOOSE, FULL, WALK, SAVE_FAILED, NO_IR, AIM, ASK, OFFER } Phase;
+
+typedef struct { const Slot *slot; Placed at; uint8_t page; } Step;
+
+static struct {
+    Phase phase;
+    Remote *remote;
+    bool fresh;          // not in the library yet
+    int index;           // of an existing one
+    Step walk[STEPS];    // every slot of the kind, in reading order
+    Placed skip[2];      // each page's More cell
+    int steps, lit, page, choice;   // lit: a step, -1 when all are done; choice: the D-pad's kind, or -1
+    uint32_t skipped;
+    Learner learner;
+    bool unwanted;       // the outstanding listen was cancelled
+    bool unsaved, had;   // the lit button is not on flash; had: it was taught before, as in `before`
+    Button before;
+    bool test_due, failed;   // failed: the test send
+    const Signal *sent;
+    Feel lamp;           // what the LED last showed
+    int cue;             // a Feel to play once the screen has changed, or -1
+    uint32_t quiet;      // until then, FEEL_WAITING would cut a cue short
+    lv_obj_t *prompt, *wave;
+} t;
+
+// ---- feedback ----
+
+static void say(Feel what)   // teach_tick plays it, after the screen has changed
+{
+    t.cue = what;
+    t.lamp = what;
+    if (what == FEEL_LEARNED) t.quiet = lv_tick_get() + 800;
+    else if (what == FEEL_UNCLEAR) t.quiet = lv_tick_get() + 1500;
+}
+
+// Turns off the blue of a listen. The other cues go out by themselves.
+static void dark(void)
+{
+    if (t.lamp != FEEL_WAITING && t.lamp != FEEL_AGAIN) return;
+    t.lamp = FEEL_IDLE;
+    t.cue = -1;
+    feel(FEEL_IDLE);
+}
+
+// ---- the walk ----
+
+static const char *id_of(int step) { return t.walk[step].slot->id; }
+static Button *taught(int step) { return remote_button(t.remote, id_of(step)); }
+static bool listening(void) { return t.phase == WALK && t.lit >= 0 && screen_busy() == JOB_LISTEN && !t.unwanted; }
+
+static void cancel(void)
+{
+    if (screen_busy() != JOB_LISTEN || t.unwanted) return;
+    t.unwanted = true;
+    cancel_listen();
+}
+
+// Listens whenever a button is lit and nothing else is out.
+static bool listen(void)
+{
+    if (t.phase != WALK || t.lit < 0 || screen_busy() >= 0) return false;
+    t.unwanted = false;
+    screen_submit((Job){.kind = JOB_LISTEN});
+    return true;
+}
+
+// Lights a step. What was already on its way for the old one is not wanted, and a button that is still
+// held stays one press.
+static void light_step(int step)
+{
+    bool seen = t.learner.seen;
+    uint32_t last = t.learner.last_ms;
+    learner_start(&t.learner, false);
+    t.learner.seen = seen;
+    t.learner.last_ms = last;
+    cancel();
+    t.phase = WALK;
+    t.lit = step;
+    t.page = t.walk[step].page;
+    t.skipped &= ~(1u << step);
+}
+
+// The next step after `from`, round to the start, that is neither taught nor skipped; -1 when there is none.
+static int next_step(int from)
+{
+    for (int k = 1; k <= t.steps; k++) {
+        int i = (from + k) % t.steps;
+        if (!taught(i) && !(t.skipped >> i & 1)) return i;
+    }
+    return -1;
+}
+
+static void advance(void)
+{
+    int step = next_step(t.lit);
+    if (step >= 0) {
+        light_step(step);
+        listen();
+        screen_changed();
+        return;
+    }
+    cancel();
+    t.phase = WALK;
+    t.lit = -1;
+    screen_changed();
+    if (t.remote->count) say(FEEL_DONE);
+    else dark();
+}
+
+// The slots as layout_place_all draws them when everything is taught, with a named button to make room
+// for Skip.
+static void plan(Kind kind)
+{
+    Remote *all = calloc(1, sizeof *all);
+    assert(all);
+    all->kind = kind;
+    static const Signal any = {.n = 1, .us = {500}};
+    for (int i = 0; i < LAYOUTS[kind].count; i++) remote_set(all, LAYOUTS[kind].slots[i].id, &any, 1);
+    remote_set(all, "x:skip", &any, 1);
+    t.steps = 0;
+    for (int page = 0; page < layout_pages_all(all); page++) {
+        Placed p[PLACED_MAX];
+        int n = layout_place_all(all, page, p), first = t.steps;
+        for (int i = 0; i < n; i++) {
+            if (!p[i].slot) {
+                t.skip[page] = p[i];
+                continue;
+            }
+            int at = t.steps++;
+            assert(at < STEPS);
+            for (; at > first && (t.walk[at - 1].at.y > p[i].y ||
+                                  (t.walk[at - 1].at.y == p[i].y && t.walk[at - 1].at.x > p[i].x)); at--)
+                t.walk[at] = t.walk[at - 1];
+            t.walk[at] = (Step){p[i].slot, p[i], (uint8_t)page};
+        }
+    }
+    free(all);
+}
+
+static void begin(Remote *r, bool fresh, int index)
+{
+    t.remote = r;
+    t.fresh = fresh;
+    t.index = index;
+    t.test_due = !r->count;
+    t.failed = t.unsaved = false;
+    t.skipped = 0;
+    t.unwanted = screen_busy() == JOB_LISTEN;   // one from before
+    t.learner = (Learner){0};
+    t.page = 0;
+    t.prompt = t.wave = NULL;
+    plan(r->kind);
+    t.phase = WALK;
+    t.lit = t.steps - 1;
+    advance();
+}
+
+// ---- adding and leaving ----
+
+void teach_reset(void)
+{
+    if (t.phase != OFF && t.fresh) free(t.remote);
+    memset(&t, 0, sizeof t);
+    t.lamp = FEEL_IDLE;
+    t.cue = -1;
+}
+
+bool teach_on(void) { return t.phase != OFF; }
+
+void teach_add(void)
+{
+    t.phase = screen_library()->count >= REMOTES_MAX ? FULL : CHOOSE;
+    t.fresh = false;
+    t.choice = -1;
+}
+
+void teach_learn(Remote *r, int index) { begin(r, false, index); }
+
+static bool taken(const char *name)
+{
+    const Library *lib = screen_library();
+    for (int i = 0; i < lib->count; i++)
+        if (is(lib->items[i]->name, name)) return true;
+    return false;
+}
+
+static void create(Kind kind)
+{
+    const Library *lib = screen_library();
+    Remote *r = calloc(1, sizeof *r);
+    assert(r);
+    r->kind = kind;
+    r->sends = 1;
+    snprintf(r->name, sizeof r->name, "%s", LAYOUTS[kind].name);
+    for (int i = 2; taken(r->name); i++) snprintf(r->name, sizeof r->name, "%s %d", LAYOUTS[kind].name, i);
+    for (int i = 0; i < lib->count; i++)
+        if (lib->items[i]->order >= r->order) r->order = lib->items[i]->order + 1;
+    begin(r, true, 0);
+}
+
+// Done: what was saved is kept and opens. A new remote with nothing on it was never there.
+static void leave(void)
+{
+    if (t.phase == CHOOSE || t.phase == FULL) {
+        t.phase = OFF;
+        screen_home();
+        return;
+    }
+    cancel();
+    dark();
+    if (t.unsaved && t.phase == SAVE_FAILED) {   // or it would look learned until the Dot restarts
+        if (t.had) *taught(t.lit) = t.before;
+        else remote_remove(t.remote, id_of(t.lit));
+    }
+    if (t.phase == ASK || t.phase == AIM) t.remote->sends = 1;   // three was only being tried
+    t.phase = OFF;
+    Library *lib = screen_library();
+    if (t.fresh && !t.remote->count) {
+        free(t.remote);
+        screen_home();
+        return;
+    }
+    if (t.fresh) {
+        t.index = lib->count;
+        lib->items[lib->count++] = t.remote;
+    }
+    screen_open(t.index);
+}
+
+// ---- jobs ----
+
+static void save(void) { screen_submit((Job){.kind = JOB_SAVE, .remote = t.remote}); }
+
+static void send(void)
+{
+    t.failed = false;
+    screen_submit((Job){.kind = JOB_SEND, .remote = t.remote, .signal = t.sent, .sends = t.remote->sends});
+    screen_changed();
+}
+
+static void learned(void)
+{
+    const Button *old = taught(t.lit);
+    t.had = old != NULL;
+    if (old) t.before = *old;
+    bool ok = remote_set(t.remote, id_of(t.lit), t.learner.heard, t.learner.count);
+    assert(ok);   // no kind has more slots than a remote has room
+    (void)ok;
+    t.unsaved = true;
+    save();
+    screen_changed();
+    say(FEEL_LEARNED);
+}
+
+static void refresh(void);
+
+static void heard(const Answer *a)
+{
+    bool wanted = t.phase == WALK && t.lit >= 0 && !t.unwanted && !a->cancelled;
+    t.unwanted = false;
+    if (!wanted) {
+        listen();
+        refresh();
+        return;
+    }
+    if (!a->ok) {
+        t.phase = NO_IR;
+        screen_changed();
+        say(FEEL_FAILED);
+        return;
+    }
+    bool pressed = !(t.learner.seen && a->at_ms - t.learner.last_ms < QUIET_MS) && a->n >= FRAME_MIN;
+    LearnState state = learner_feed(&t.learner, a->us, a->n, a->at_ms);
+    if (state == LEARN_SAVED) {
+        learned();
+        return;
+    }
+    listen();
+    refresh();
+    if (pressed) say(state == LEARN_AGAIN || state == LEARN_THIRD ? FEEL_AGAIN : FEEL_UNCLEAR);
+}
+
+void teach_answer(const Answer *a)
+{
+    if (a->kind == JOB_LISTEN) heard(a);
+    else if (a->kind == JOB_SAVE) {
+        if (!a->ok) {
+            t.phase = SAVE_FAILED;
+            screen_changed();
+            say(FEEL_FAILED);
+            return;
+        }
+        t.unsaved = false;
+        t.phase = WALK;
+        if (!t.test_due) advance();
+        else {
+            t.phase = AIM;
+            screen_changed();
+        }
+    } else if (a->kind == JOB_SEND) {
+        t.failed = !a->ok;
+        if (a->ok) t.phase = ASK;
+        screen_changed();
+        say(a->ok ? FEEL_SENT : FEEL_FAILED);
+    }
+}
+
+void teach_tick(void)
+{
+    if (listen()) refresh();   // the screen first, then the light
+    if (listening() && t.lamp != FEEL_WAITING && t.lamp != FEEL_AGAIN && (int32_t)(lv_tick_get() - t.quiet) >= 0)
+        say(FEEL_WAITING);
+    if (t.cue >= 0) feel((Feel)t.cue);
+    t.cue = -1;
+}
+
+// ---- input ----
+
+void teach_tap(int what)
+{
+    if (what == W_DONE || what == W_OK) leave();
+    else if (what < STEPS) {
+        if (what == t.lit) return;
+        light_step(what);
+        listen();
+        screen_changed();
+    } else if (what == W_SKIP && t.lit < 0) leave();   // Finish
+    else if (what == W_SKIP) {
+        t.skipped |= 1u << t.lit;
+        cancel();
+        advance();
+    } else if (what >= W_KIND && what < W_KIND + OTHER) create((Kind)(what - W_KIND));
+    else if (what == W_RETRY && t.phase == SAVE_FAILED) {
+        t.phase = WALK;
+        save();
+        screen_changed();
+    } else if (what == W_RETRY) {
+        t.phase = WALK;
+        listen();
+        screen_changed();
+    } else if (what == W_SEND) {
+        t.sent = button_next(taught(t.lit));
+        send();
+    } else if (what == W_AGAIN) send();
+    else if (what == W_LATER) {
+        t.test_due = false;
+        advance();
+    } else if (what == W_YES) {
+        t.test_due = false;
+        t.phase = WALK;
+        save();
+        screen_changed();
+    } else if (what == W_NO && t.remote->sends == 1) {
+        t.remote->sends = SENDS_MORE;
+        send();
+    } else if (what == W_NO) {
+        t.remote->sends = 1;
+        t.phase = OFFER;
+        screen_changed();
+    } else if (what == W_RELEARN) {
+        light_step(t.lit);
+        listen();
+        screen_changed();
+    }
+}
+
+// The button the D-pad moves to. Left and right follow the walk, so that they reach every button. Up and
+// down go straight, and past the edge of a page to the next one over.
+static int beside(Key key)
+{
+    if (key == K_LEFT || key == K_RIGHT) return (t.lit + (key == K_RIGHT ? 1 : t.steps - 1)) % t.steps;
+    int dy = key == K_UP ? -1 : 1;
+    const Placed *from = &t.walk[t.lit].at;
+    int best = -1, cost = 0;
+    for (int i = 0; i < t.steps; i++) {
+        const Placed *to = &t.walk[i].at;
+        int along = (to->y + to->h / 2 - from->y - from->h / 2) * dy;
+        int across = abs(to->x + to->w / 2 - from->x - from->w / 2);
+        // across: within the two buttons' own reach, so that a press goes straight
+        if (t.walk[i].page != t.page || along <= 0 || across >= (from->w + to->w) / 2) continue;
+        if (best < 0 || along + 2 * across < cost) best = i, cost = along + 2 * across;
+    }
+    for (int i = dy > 0 ? 0 : t.steps - 1; best < 0 && i >= 0 && i < t.steps; i += dy)
+        if (t.walk[i].page == t.page + dy) best = i;
+    return best;
+}
+
+static void choose(Key key)
+{
+    if (key == K_BACK) teach_tap(W_OK);
+    else if (t.choice < 0) t.choice = 0;
+    else if (key == K_ACTION) teach_tap(W_KIND + t.choice);
+    else if (key == K_LEFT || key == K_RIGHT) t.choice ^= 1;
+    else t.choice ^= 2;
+    if (t.phase == CHOOSE) screen_changed();
+}
+
+void teach_key(Key key)
+{
+    static const struct { int action, back, up; } KEYS[] = {
+        [FULL] = {W_OK, W_OK, -1},          [SAVE_FAILED] = {W_RETRY, W_DONE, -1},
+        [NO_IR] = {W_RETRY, W_DONE, -1},    [AIM] = {W_SEND, W_LATER, -1},
+        [ASK] = {W_YES, W_NO, W_AGAIN},     [OFFER] = {W_RELEARN, W_LATER, -1},
+    };
+    int what = -1;
+    if (t.phase == CHOOSE) {
+        feel(FEEL_PRESS);
+        choose(key);
+        return;
+    }
+    if (t.phase == WALK) {
+        if (key == K_BACK) what = W_DONE;
+        else if (key == K_ACTION) what = W_SKIP;
+        else if (t.lit >= 0) what = beside(key);
+        else {   // all done: back into the walk, on the page shown
+            what = 0;
+            while (t.walk[what].page != t.page) what++;
+        }
+    } else what = key == K_ACTION ? KEYS[t.phase].action : key == K_BACK ? KEYS[t.phase].back
+                  : key == K_UP ? KEYS[t.phase].up : -1;
+    if (what < 0) return;
+    feel(FEEL_PRESS);
+    teach_tap(what);
+}
+
+// ---- screens ----
+
+// The first capture up to its first long space: the time the wave's width stands for.
+static uint32_t wave_length(const Signal *s, int *marks_end)
+{
+    uint32_t total = 0;
+    int i = 0;
+    while (i < s->n && (i % 2 == 0 || s->us[i] <= PART_US)) total += s->us[i++];
+    if (marks_end) *marks_end = i;
+    return total;
+}
+
+static void bar(lv_layer_t *layer, lv_color_t colour, int x1, int y1, int x2, int y2)
+{
+    lv_draw_rect_dsc_t rect;
+    lv_draw_rect_dsc_init(&rect);
+    rect.bg_color = colour;
+    lv_area_t a = {x1, y1, x2, y2};
+    lv_draw_rect(layer, &rect, &a);
+}
+
+// One row of pulses, a bar per mark; a flat line without a signal.
+static void row(lv_layer_t *layer, const Signal *s, uint32_t scale, lv_color_t colour, const lv_area_t *a,
+                int y, int h)
+{
+    int width = lv_area_get_width(a);
+    if (!s) {
+        bar(layer, colour, a->x1, y + h / 2 - 1, a->x2, y + h / 2 + 1);
+        return;
+    }
+    int end;
+    wave_length(s, &end);
+    uint32_t at = 0;
+    for (int i = 0; i < end && at < scale; i++) {
+        if (i % 2 == 0) {
+            int from = (int)((uint64_t)at * width / scale), to = (int)((uint64_t)(at + s->us[i]) * width / scale);
+            if (to > width) to = width;
+            bar(layer, colour, a->x1 + from, y, a->x1 + (to > from ? to - 1 : from), y + h - 1);
+        }
+        at += s->us[i];
+    }
+}
+
+// The lit button's wave shows the presses as they are heard; a taught one keeps its own, quietly.
+static void draw_wave(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_target(e);
+    int step = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    if (step != t.lit) {
+        const Signal *s = &taught(step)->signal[0];
+        row(layer, s, wave_length(s, NULL), lv_color_hex(MUTED), &a, a.y1, lv_area_get_height(&a));
+        return;
+    }
+    int h = (lv_area_get_height(&a) - 6) / 2, shown = t.learner.count;
+    lv_color_t ink = lv_color_hex(INK);
+    uint32_t scale = shown ? wave_length(&t.learner.heard[0], NULL) : 0;
+    for (int i = 0; i < shown; i++) row(layer, &t.learner.heard[i], scale, ink, &a, a.y1 + i * (h + 6), h);
+    if (shown < 2 && listening()) row(layer, NULL, 0, ink, &a, a.y1 + shown * (h + 6), h);
+}
+
+static void slot_button(int step)
+{
+    const Placed *p = &t.walk[step].at;
+    bool is_lit = step == t.lit, known = taught(step) != NULL;
+    lv_obj_t *o = screen_button(step, is_lit ? LOOK_ACTION : known ? LOOK_SOLID : LOOK_CLEAR, p->x, p->y, p->w, p->h);
+    if (!is_lit && !known) {
+        lv_obj_set_style_border_width(o, 2, 0);
+        lv_obj_set_style_border_color(o, lv_color_hex(RIM), 0);
+        lv_obj_set_style_text_color(o, lv_color_hex(MUTED), 0);
+    }
+    // the face sits higher when there is a wave under it
+    int rim = !is_lit && !known ? 2 : 0;   // a border moves what is inside it
+    lv_obj_t *front = box(o, -rim, -rim, p->w, p->h - (rim ? 14 : 24));
+    lv_obj_set_state_trickle(front, true);   // so that icons turn dark with their button
+    face(front, t.walk[step].slot);
+    if (!is_lit && !known) return;
+    int y = p->h - (is_lit ? p->h > 120 ? 46 : 38 : 30);
+    lv_obj_t *wave = box(o, 12, y, p->w - 24, is_lit ? p->h > 120 ? 34 : 28 : 12);
+    lv_obj_add_event_cb(wave, draw_wave, LV_EVENT_DRAW_MAIN_END, (void *)(intptr_t)step);
+    if (is_lit) t.wave = wave;
+}
+
+static const char *prompt(char *out, size_t cap, uint32_t *colour)
+{
+    *colour = TEXT;
+    if (screen_busy() == JOB_SAVE) return "Saving...";
+    if (t.lit < 0) return "All done";
+    if (!listening()) {
+        *colour = MUTED;
+        return "One moment...";
+    }
+    switch (t.learner.state) {
+    case LEARN_AGAIN: return "Press it again";
+    case LEARN_THIRD: return "Press it once more";
+    case LEARN_UNCLEAR: *colour = YELLOW; return "Unclear. Try again";
+    case LEARN_TOO_LONG: *colour = YELLOW; return "Too long to copy";
+    default:
+        snprintf(out, cap, "Press %s", t.walk[t.lit].slot->label);
+        return out;
+    }
+}
+
+// One line in the bar, smaller only if it cannot fit.
+static void set_line(lv_obj_t *o, const char *s, uint32_t colour)
+{
+    lv_point_t size;
+    lv_text_get_size(&size, s, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const lv_font_t *font = size.x <= PROMPT_W ? &kui_font_name : &kui_font_button;
+    lv_obj_set_style_text_font(o, font, 0);
+    lv_obj_set_style_text_color(o, lv_color_hex(colour), 0);
+    lv_obj_set_pos(o, PROMPT_X, ARROW_Y - lv_font_get_line_height(font) / 2);
+    lv_label_set_text(o, s);
+}
+
+static lv_obj_t *line(const char *s, uint32_t colour)
+{
+    lv_obj_t *o = text(lv_screen_active(), "", &kui_font_name, PROMPT_W);
+    set_line(o, s, colour);
+    return o;
+}
+
+// The same screen with news in it, so that a finger on it is not let down.
+static void refresh(void)
+{
+    if (t.phase != WALK || !t.prompt) return;
+    char buffer[48];
+    uint32_t colour;
+    const char *s = prompt(buffer, sizeof buffer, &colour);
+    set_line(t.prompt, s, colour);
+    if (t.wave) lv_obj_invalidate(t.wave);
+}
+
+static lv_obj_t *word_button(int what, Look look, const char *s, int x, int y, int w, int h)
+{
+    lv_obj_t *o = screen_button(what, look, x, y, w, h);
+    put_word(o, s, &kui_font_name);
+    return o;
+}
+
+static void walk_screen(void)
+{
+    char buffer[48];
+    uint32_t colour;
+    screen_arrow(W_DONE);
+    const char *s = prompt(buffer, sizeof buffer, &colour);
+    t.prompt = line(s, colour);
+    for (int i = 0; i < t.steps; i++)
+        if (t.walk[i].page == t.page) slot_button(i);
+    const Placed *p = &t.skip[t.page];
+    word_button(W_SKIP, LOOK_BLUE, t.lit < 0 ? "Finish" : "Skip", p->x, p->y, p->w, p->h);
+}
+
+static void choose_screen(void)
+{
+    screen_arrow(W_OK);
+    line("Add remote", TEXT);
+    for (int i = 0; i < OTHER; i++) {
+        lv_obj_t *o = screen_button(W_KIND + i, LOOK_KEY, 40 + i % 2 * 215, 68 + i / 2 * 163, 207, 155);
+        focusable(o);
+        lv_obj_align(image(o, kind_icon((Kind)i), TEXT, INK), LV_ALIGN_CENTER, 0, -20);
+        lv_obj_align(text(o, LAYOUTS[i].name, &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
+        lv_obj_set_state(o, LV_STATE_CHECKED, i == t.choice);
+    }
+}
+
+void teach_build(void)
+{
+    t.prompt = t.wave = NULL;
+    char name[48];
+    if (t.phase >= AIM) snprintf(name, sizeof name, "Test %s", t.walk[t.lit].slot->label);
+    switch (t.phase) {
+    case CHOOSE: choose_screen(); break;
+    case FULL:
+        screen_arrow(W_OK);
+        line("Add remote", TEXT);
+        words("16 remotes is the limit", &kui_font_name, TEXT, 251, 160, 420);
+        word_button(W_OK, LOOK_BLUE, "OK", 101, 230, 300, 110);
+        break;
+    case WALK: walk_screen(); break;
+    case SAVE_FAILED:
+    case NO_IR:
+        screen_arrow(W_DONE);
+        if (t.phase == NO_IR)
+            words("Infrared is not available", &kui_font_title, TEXT, 251, 150, 340);
+        else {
+            words("Could not save", &kui_font_title, TEXT, 251, 130, 420);
+            if (t.unsaved) {
+                snprintf(name, sizeof name, "%s is not stored yet", t.walk[t.lit].slot->label);
+                words(name, &kui_font_button, MUTED, 251, 180, 420);
+            }
+        }
+        word_button(W_RETRY, LOOK_BLUE, "Try again", 101, 236, 300, 120);
+        break;
+    case AIM:
+        screen_arrow(W_DONE);
+        line(screen_busy() == JOB_SEND ? "Sending..." : name, TEXT);
+        words("Aim the top edge\nat the device", &kui_font_title, TEXT, 251, t.failed ? 112 : 130, 420);
+        if (t.failed) words("Not sent. Try again", &kui_font_button, YELLOW, 251, 172, 360);
+        word_button(W_SEND, LOOK_BLUE, "Send test", 101, 200, 300, 92);
+        word_button(W_LATER, LOOK_RED, "Not now", 101, 300, 300, 88);
+        break;
+    case ASK:
+        screen_arrow(W_DONE);
+        line(screen_busy() == JOB_SEND ? "Sending..." : name, TEXT);
+        words("Did it react?", &kui_font_title, TEXT, 251, t.remote->sends > 1 || t.failed ? 100 : 114, 420);
+        if (t.failed) words("Not sent. Try again", &kui_font_button, YELLOW, 251, 140, 360);
+        else if (t.remote->sends > 1) words("Sent 3 times now", &kui_font_button, MUTED, 251, 140, 360);
+        word_button(W_YES, LOOK_BLUE, "Yes", 63, 164, 184, 120);
+        word_button(W_NO, LOOK_RED, "No", 255, 164, 184, 120);
+        lv_obj_t *again = screen_button(W_AGAIN, LOOK_KEY, 101, 296, 300, 88);
+        lv_obj_align(text(again, LV_SYMBOL_UP, &lv_font_montserrat_32, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 48, 0);
+        lv_obj_align(text(again, "Send again", &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 96, 0);
+        break;
+    case OFFER:
+        screen_arrow(W_DONE);
+        line(name, TEXT);
+        words("Still no reaction", &kui_font_title, TEXT, 251, 126, 420);
+        word_button(W_RELEARN, LOOK_BLUE, "Learn it again", 101, 200, 300, 92);
+        word_button(W_LATER, LOOK_RED, "Not now", 101, 300, 300, 88);
+        break;
+    default: break;
+    }
+}

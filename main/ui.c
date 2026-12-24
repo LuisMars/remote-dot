@@ -2,6 +2,7 @@
 // Home, the remote screens and sending.
 #include "app.h"
 #include "faces.h"
+#include "teach.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,12 +21,12 @@
 #define LEGEND_GAP  12
 #define STACK_END   408   // and of the legend with one word above the other, which reaches higher
 #define WAIT_MS     1000   // a press that waited longer for a sync is forgotten
+#define CANCEL_MS   1200   // or for a listen to stop, which takes up to a second
 #define ITEMS       (BUTTONS_MAX + 4)
 
-typedef enum { LOOK_KEY, LOOK_SOLID, LOOK_CLEAR, LOOK_BLUE, LOOK_RED, LOOK_ACTION } Look;
-typedef enum { DO_SEND, DO_MORE, DO_HOME, DO_OPEN, DO_ADD, DO_LEARN, DO_RESTORE } Action;
+typedef enum { DO_SEND, DO_MORE, DO_HOME, DO_OPEN, DO_ADD, DO_LEARN, DO_RESTORE, DO_TEACH } Action;
 
-// What a button on screen does. arg: a button of the remote, or a remote of the library.
+// What a button on screen does. arg: a button of the remote, a remote of the library, or for teach.c.
 typedef struct { lv_obj_t *obj; Action action; int arg; bool repeats; const char *id; } Item;
 
 static struct {
@@ -100,7 +101,7 @@ static void send_press(const Item *item, Key key, bool held, uint32_t at)
 static bool blocked(void)
 {
     return ui.send.held || (ui.waiting.on && ui.waiting.held) || ui.busy == JOB_SEND || ui.busy == JOB_LOAD ||
-           ui.busy == JOB_RESTORE;
+           ui.busy == JOB_RESTORE || ui.busy == JOB_SAVE;
 }
 
 static void unlight(void)
@@ -318,16 +319,22 @@ static void grid_page(const Remote *r)
     put_word(next, "More", &kui_font_button);
 }
 
-static void remote_screen(void)
+// The arrow at the top left.
+static void arrow(Action action, int arg)
 {
-    const Remote *r = current();
-    lv_obj_t *back = button(lv_screen_active(), DO_HOME, 0, LOOK_CLEAR, ARROW_X - 44, 0, 88, BAR_H);
+    lv_obj_t *back = button(lv_screen_active(), action, arg, LOOK_CLEAR, ARROW_X - 44, 0, 88, BAR_H);
     lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, LV_STATE_PRESSED);   // a fill to the edge would be cut off
     lv_obj_t *glow = box(back, 20, 10, 48, 40);
     fill(glow, TEXT, LV_RADIUS_CIRCLE);
     lv_obj_set_style_bg_opa(glow, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(glow, LV_OPA_COVER, LV_STATE_PRESSED);
     put_icon(back, &kui_glyph_chev_l_30, TEXT);
+}
+
+static void remote_screen(void)
+{
+    const Remote *r = current();
+    arrow(DO_HOME, 0);
     bool keys = r->count && !is_grid();
     int start = keys ? legend(r, false) : LEGEND_END + LEGEND_GAP;
     lv_point_t size;
@@ -394,18 +401,16 @@ static void home_screen(void)
               restore ? 350 : 312, restore ? 340 : 380);
         return;
     }
-    bool room = n < REMOTES_MAX;   // for another remote, and so for Add
-    int across = room ? 314 : 422;
+    int across = 314;
     lv_obj_t *column = list(40, across);
     // one row, two rows, or two and the top of a third to show that there is more
     int height = n <= 2 ? LIST_END - LIST_Y : n <= 4 ? 155 : 146, width = n == 1 ? across : (across - 8) / 2;
     for (int i = 0; i < n; i++) tile(column, i, width, height);
-    if (room) {
-        lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_KEY, 362, LIST_Y, 100, LIST_END - LIST_Y);
-        focusable(add);
-        lv_obj_align(text(add, LV_SYMBOL_PLUS, &lv_font_montserrat_48, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -40);
-        lv_obj_align(text(add, "Add\nremote", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
-    }
+    // there when the list is full too, to say so
+    lv_obj_t *add = button(lv_screen_active(), DO_ADD, 0, LOOK_KEY, 362, LIST_Y, 100, LIST_END - LIST_Y);
+    focusable(add);
+    lv_obj_align(text(add, LV_SYMBOL_PLUS, &lv_font_montserrat_48, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -40);
+    lv_obj_align(text(add, "Add\nremote", &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, 30);
     if (ui.selected >= ui.count) ui.selected = ui.count - 1;
     if (ui.selected >= 0) {
         lv_obj_set_state(ui.items[ui.selected].obj, LV_STATE_CHECKED, true);
@@ -441,10 +446,24 @@ static void build(void)
     ui.waiting.on = false;   // its button is gone, so the press is too
     if (ui.busy == JOB_RESTORE) words("Restoring from SD...", &kui_font_name, MUTED, 251, 205, 340);
     else if (!ui.loaded) words("Opening remotes...", &kui_font_name, MUTED, 251, 205, 340);
+    else if (teach_on()) teach_build();
     else if (ui.home) home_screen();
     else remote_screen();
     show_message();
 }
+
+// ---- what teach.c borrows ----
+
+lv_obj_t *screen_button(int what, Look look, int x, int y, int w, int h)
+{
+    return button(lv_screen_active(), DO_TEACH, what, look, x, y, w, h);
+}
+
+void screen_arrow(int what) { arrow(DO_TEACH, what); }
+void screen_changed(void) { ui.dirty = true; }
+void screen_submit(Job job) { start(job); }
+int screen_busy(void) { return ui.busy; }
+Library *screen_library(void) { return &ui.library; }
 
 // ---- input ----
 
@@ -467,10 +486,13 @@ static void open_remote(int index)
     ui.message_until = 0;
 }
 
-// A send, now or as soon as the sync is over.
+void screen_home(void) { open_home(); }
+void screen_open(int remote) { open_remote(remote); }
+
+// A send, now or as soon as the sync, or the end of a listen that teaching left behind, is over.
 static void press_send(const Item *item, Key key, bool held, uint32_t at)
 {
-    bool waits = ui.busy == JOB_SYNC;
+    bool waits = ui.busy == JOB_SYNC || ui.busy == JOB_LISTEN;
     if ((ui.busy >= 0 && !waits) || (waits && ui.waiting.on)) return;
     // a key takes over from a finger, which then does nothing until it lifts
     if (key != K_NONE && ui.touch.down) {
@@ -506,13 +528,21 @@ static void act(const Item *item, Key key, bool held, uint32_t at)
         ui.dirty = true;
         break;
     case DO_HOME: open_home(); break;
+    case DO_ADD:
+        ui.home = false;
+        ui.message_until = ui.idle_at = 0;   // or a failed send's would turn off the light of a listen
+        teach_add();
+        ui.dirty = true;
+        break;
+    case DO_LEARN: teach_learn(current(), ui.index); break;
+    case DO_TEACH: teach_tap(item->arg); break;
     case DO_OPEN: open_remote(item->arg); break;
     case DO_RESTORE:
         ui.restore_failed = false;
         ui.dirty = true;
         start((Job){.kind = JOB_RESTORE, .library = &ui.library});
         break;
-    default: break;   // adding and learning come later
+    default: break;
     }
 }
 
@@ -569,7 +599,7 @@ static void touched(lv_event_t *e)
         return;
     }
     int dx = p.x - ui.touch.x, dy = p.y - ui.touch.y;
-    if (!ui.home && ui.loaded && abs(dx) >= SWIPE_PX && abs(dx) > abs(dy)) {
+    if (!ui.home && !teach_on() && ui.loaded && abs(dx) >= SWIPE_PX && abs(dx) > abs(dy)) {
         ui.touch.swiped = true;
         leave();
     } else if (ui.touch.obj && !ui.touch.left && !inside(ui.touch.obj, p)) leave();
@@ -669,7 +699,8 @@ void ui_key(Key key, bool pressed)
     }
     if (ui.dirty) build();
     if (!ui.loaded || blocked()) return;
-    if (ui.home) home_key(key);
+    if (teach_on()) teach_key(key);
+    else if (ui.home) home_key(key);
     else remote_key(key);
 }
 
@@ -678,7 +709,13 @@ void ui_key(Key key, bool pressed)
 void ui_answer(const Answer *answer)
 {
     ui.busy = -1;
-    if (answer->kind == JOB_SEND) {
+    if (answer->kind == JOB_LISTEN || answer->kind == JOB_SAVE || (answer->kind == JOB_SEND && teach_on())) {
+        teach_answer(answer);
+        if (teach_on()) {   // at once, so that no finger meets the old screen; then the feedback
+            if (ui.dirty) build();
+            teach_tick();
+        }
+    } else if (answer->kind == JOB_SEND) {
         if (answer->ok) {
             if (!ui.send.sent) {
                 ui.send.sent = true;
@@ -712,10 +749,11 @@ void ui_answer(const Answer *answer)
         ui.store = store;
         if (changed && ui.home) ui.dirty = true;
     }
-    if (ui.waiting.on && answer->kind == JOB_SYNC) {
+    if (ui.waiting.on && (answer->kind == JOB_SYNC || answer->kind == JOB_LISTEN)) {
         ui.waiting.on = false;
         if (!ui.waiting.held) unlight();
-        if (!ui.dirty && !ui.home && (ui.waiting.held || lv_tick_elaps(ui.waiting.at) < WAIT_MS))
+        if (!ui.dirty && !ui.home && (ui.waiting.held || lv_tick_elaps(ui.waiting.at) <
+                                                      (answer->kind == JOB_SYNC ? WAIT_MS : CANCEL_MS)))
             send_press(&ui.waiting.item, ui.waiting.key, ui.waiting.held, ui.waiting.since);
     }
     if (ui.home) sync();
@@ -745,6 +783,8 @@ void ui_tick(void)
             ui.message = NULL;
         }
     }
+    if (ui.dirty) build();
+    if (teach_on()) teach_tick();
     if (passed(ui.idle_at)) {
         ui.idle_at = 0;
         feel(FEEL_IDLE);
@@ -760,6 +800,7 @@ void ui_start(void)
     ui.selected = ui.busy = -1;
     ui.send.key = K_NONE;
     faces_init();
+    teach_reset();
     lv_obj_t *screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Add remote and the teaching walk. ui.c owns the screen, the finger and the one job, and lends them here.
+#pragma once
+
+#include "app.h"
+#include "lvgl.h"
+
+typedef enum { LOOK_KEY, LOOK_SOLID, LOOK_CLEAR, LOOK_BLUE, LOOK_RED, LOOK_ACTION } Look;
+
+// What teach.c gets from ui.c.
+lv_obj_t *screen_button(int what, Look look, int x, int y, int w, int h);   // a tap calls teach_tap(what)
+void screen_arrow(int what);        // the arrow at the top left, which does the same
+void screen_changed(void);          // draws it again at the next tick, or at once after an answer
+void screen_submit(Job job);
+int screen_busy(void);              // the JobKind outstanding, or -1
+Library *screen_library(void);
+void screen_home(void);
+void screen_open(int remote);
+
+// What ui.c calls. teach_build, teach_tap, teach_key and teach_tick only while teach_on(); teach_answer
+// also after, for a listen that was still out.
+void teach_reset(void);
+bool teach_on(void);
+void teach_add(void);                       // the Add remote screen
+void teach_learn(Remote *r, int index);     // teaches the library's remote at index
+void teach_build(void);
+void teach_tap(int what);
+void teach_key(Key key);
+void teach_answer(const Answer *answer);    // to JOB_LISTEN, JOB_SAVE, and JOB_SEND while teaching
+void teach_tick(void);
