@@ -5,6 +5,7 @@
 #include "pace.h"
 #include "skin.h"
 #include "esp_heap_caps.h"
+#include "kaos.h"
 #include "kode.h"
 #include "kode_log.h"
 #include "kode_sys.h"
@@ -23,7 +24,7 @@ KODE_APP_MANIFEST("Remote Dot", "tools");
 
 #define WINDOW_MS   1000     // a cancel is noticed between two of these; a receive cannot be ended early
 #define LINK_MS     15000    // how long the link to the infrared hardware may take to come up
-#define KICK_MS     100
+#define LOOK_MS     100      // how often the link is looked at while it comes up
 #define CARRIER_HZ  38000
 #define SEND_GAP_MS 25       // silence between copies
 #define REPEAT_MS   110      // the least time from one send to the next, so that holds are paced
@@ -204,17 +205,16 @@ static bool send(const Signal *signal, int sends)
     return true;
 }
 
+static bool given_up(void) { return atomic_load(&cancelled); }
+static const Link LINK = {ir_ready, radio_up_request, given_up, kode_uptime_ms, kode_delay};
+
 // Windows follow one another at once: a press between two would be lost.
 static void listen(Answer *a)
 {
-    // a read asks for the link and gives up after its own time, so ask until it is there
-    for (uint32_t start = kode_uptime_ms(); !ir_ready(); kode_delay(KICK_MS)) {
-        if (atomic_load(&cancelled)) return;
-        if (kode_uptime_ms() - start >= LINK_MS) {
-            KLOG_E(TAG, "the infrared link did not come up");
-            return;
-        }
-        kode_ir_receive_raw(KICK_MS);
+    // asked for by name: once AO_Ir has had the link refused, its own reads never ask again
+    if (!link_wait(&LINK, LINK_MS, LOOK_MS)) {
+        if (!given_up()) KLOG_E(TAG, "the infrared link did not come up");
+        return;
     }
     while (!atomic_load(&cancelled)) {
         const kode_ir_raw_t *raw = kode_ir_receive_raw(WINDOW_MS);
@@ -243,7 +243,11 @@ static void work(const Job *job, Answer *a)
         a->store = store_load(job->library);
         break;
     case JOB_LISTEN: listen(a); return;
-    case JOB_SEND: a->ok = send(job->signal, job->sends); return;
+    case JOB_SEND:
+        // a send does not wait, but it asks, so that trying again can work
+        if (!ir_ready()) radio_up_request();
+        a->ok = send(job->signal, job->sends);
+        return;
     case JOB_SAVE:
         if (!job->remote->file[0]) store_new_file(job->remote->file);
         a->store = store_save(job->remote);
@@ -497,6 +501,6 @@ void app_main(void)
         work(&job, &answer);
         xQueueSend(answers, &answer, portMAX_DELAY);
         // ask for the link early, but after the answer: the remotes show without it
-        if (job.kind == JOB_LOAD) kode_ir_receive_raw(KICK_MS);
+        if (job.kind == JOB_LOAD && !ir_ready()) radio_up_request();
     }
 }

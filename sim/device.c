@@ -21,11 +21,17 @@ static Answer answer;
 static int latency;      // ms until the pending job answers; 0 when nothing is due
 static bool listening;
 static unsigned char dimmed[SCREEN_H][SCREEN_W][3];
-// Saving the screen, on a clock of its own that D makes run ten times as fast.
-static Rest rest;
+// Saving the screen, on a clock of its own that D makes run ten times as fast. The panel is the picture.
+static Saver saver;
 static uint32_t rest_ms, rest_speed = 1;
-static bool finger;
-static Glass shown;
+static uint8_t level = 100, shown = 100;   // per cent, asked for and drawn
+static bool asleep;
+
+static bool panel_sleep(bool off) { asleep = off; return true; }
+static bool panel_brightness(uint8_t percent) { level = percent; return true; }
+static void panel_dark(void) { feel(FEEL_IDLE); }
+static void panel_key(int key, bool pressed) { ui_key((Key)key, pressed); }
+static const Panel PANEL = {panel_sleep, panel_brightness, panel_dark, panel_key};
 
 // An NEC frame for code. A valid one carries the command's inverse, so it proves itself in one press.
 static uint32_t frame(uint16_t *us, uint8_t code, bool valid)
@@ -119,9 +125,9 @@ void next_skin(void) { ui_skin((int)(skin - SKINS + 1) % SKIN_COUNT); }
 void tag_key(int known)
 {
     const char *tag = known ? KNOWN_TAG : "04:11:22:33";
-    if (rest.glass == GLASS_OFF) return;   // tags are not looked for
+    if (saver.rest.glass == GLASS_OFF) return;   // tags are not looked for
     ui_tag(tag);
-    rest_use(&rest, USE_TAG, rest_ms);
+    saver_use(&saver, USE_TAG, rest_ms);
 }
 
 // Keys 1 to 3 stand for three different signals. The third does not check itself.
@@ -170,6 +176,7 @@ void device_start(void)
     lv_indev_set_read_cb(pointer, read_touch);
     lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
     ui_start();
+    saver_start(&saver, &PANEL, 100, rest_ms);
 }
 
 void short_times(void)
@@ -179,20 +186,14 @@ void short_times(void)
     fflush(stdout);
 }
 
-void pick_up(void) { rest_use(&rest, USE_MOVE, rest_ms); }
+void pick_up(void) { saver_use(&saver, USE_MOVE, rest_ms); }
 
 // A physical button: it always reaches the app.
-void key(int which, int pressed)
-{
-    ui_key((Key)which, pressed);
-    if (pressed) rest_use(&rest, USE_KEY, rest_ms);
-}
+void key(int which, int pressed) { saver_key(&saver, which, pressed, rest_ms); }
 
 void touch(int x, int y, int pressed)
 {
-    bool passes = pressed ? rest_use(&rest, USE_TOUCH, rest_ms) : !finger || rest_lift(&rest, rest_ms);
-    finger = pressed;
-    if (!passes) return;   // it only woke the screen
+    if (!saver_touch(&saver, pressed, rest_ms)) return;   // it only woke the screen
     sample.point = (lv_point_t){x, y};
     sample.state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     lv_indev_read(pointer);
@@ -208,14 +209,15 @@ const void *tick(int ms)
     ui_tick();
     lv_timer_handler();
     rest_ms += (uint32_t)ms * rest_speed;
-    Glass glass = rest_step(&rest, ui_working() || finger, ui_teaching(), rest_ms);
-    if (glass != shown) changed = true;
-    shown = glass;
+    saver_step(&saver, ui_working(), ui_teaching(), rest_ms);
+    uint8_t now = asleep ? 0 : level;
+    if (now != shown) changed = true;
+    shown = now;
     if (!changed) return NULL;
     changed = false;
-    if (glass == GLASS_FULL) return rgb;
+    if (shown == 100) return rgb;
     for (int y = 0; y < SCREEN_H; y++)
         for (int x = 0; x < SCREEN_W; x++)
-            for (int c = 0; c < 3; c++) dimmed[y][x][c] = glass == GLASS_DIM ? rgb[y][x][c] / DIM_SHARE : 0;
+            for (int c = 0; c < 3; c++) dimmed[y][x][c] = (unsigned char)(rgb[y][x][c] * shown / 100);
     return dimmed;
 }
