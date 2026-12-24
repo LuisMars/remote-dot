@@ -227,6 +227,7 @@ static void fill_mix(Remote *r)
         copy_as(r, second, from, other);
         i++;
     }
+    assert(r->count == pick_count());   // every ticked one, and none over another
     mix_keys(r);
 }
 

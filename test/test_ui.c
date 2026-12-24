@@ -6181,6 +6181,104 @@ static void test_chosen_keys(void)
     assert(jobs == had + 1 && last.signal == &r->buttons[0].signal[0]);
 }
 
+// A TV's arrows, OK and Back that other choices have taken off the keys are buttons on its pages.
+static void test_displaced_slots(void)
+{
+    static const char *const nav[K_NONE] = {"up", "down", "left", "right", "ok", "back"};
+    for (int taken = 1; taken <= K_NONE; taken++) {
+        Remote *r = make(TV, "TV", NULL);
+        for (int k = 0; k < taken; k++) {
+            bool ok = remote_key(r, (Key)k, "power");
+            assert(ok);
+        }
+        boot(FINE, 1, &r);
+        tap_text("TV");
+        char name[32];
+        for (int page = 0, found = 0; page < layout_pages(r); page++) {
+            snprintf(name, sizeof name, "displaced_%d_%d", taken, page + 1);
+            shot(name);
+            Placed p[PLACED_MAX];
+            int n = layout_place(r, page, p);
+            for (int i = 0; i < n; i++)
+                for (int k = 0; p[i].slot && k < K_NONE; k++) {
+                    if (strcmp(p[i].slot->id, nav[k])) continue;
+                    assert(k < taken);
+                    int had = jobs;
+                    tap_slot(r, page, nav[k]);
+                    assert(jobs == had + 1 && last.signal == signal_of(r, nav[k]));
+                    answer(true);
+                    found++;
+                }
+            if (page + 1 < layout_pages(r)) tap_slot(r, page, NULL);
+            else assert(found == taken);
+        }
+    }
+    // only Up left on the D-pad: it is not said to be the way when it is not
+    Remote *r = make(TV, "TV", "up x:Film");
+    bool ok = remote_key(r, K_UP, "x:Film");
+    assert(ok);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    assert(!says("Use the D-pad") && find_image(lv_screen_active(), icon_for("up", "Up", &ok)));
+}
+
+// The ways round the named buttons when few arrows are free.
+static void test_few_arrows(void)
+{
+    static const Key free_one[] = {K_UP, K_DOWN, K_LEFT, K_RIGHT};
+    for (int f = 0; f < 4; f++) {
+        Remote *r = make(OTHER, "Mix", "x:Aa x:Bb x:Cc x:Dd x:Ee");
+        for (int k = K_UP; k <= K_RIGHT; k++) {
+            bool ok = k == (int)free_one[f] || remote_key(r, (Key)k, "x:Aa");
+            assert(ok);
+        }
+        boot(FINE, 1, &r);
+        tap_text("Mix");
+        GridCell cell[BUTTONS_MAX + 1];
+        int n = grid_cells(r, cell);
+        int step = free_one[f] == K_UP || free_one[f] == K_LEFT ? -1 : 1;
+        for (int i = 1; i <= n; i++) {   // all of them, and round again
+            key(free_one[f]);
+            int at = cell[((i * step) % n + n) % n].at;
+            assert(chosen_tile(r, at < 0 ? NULL : r->buttons[at].id));
+        }
+    }
+    // nothing is under the last pair of a column: Down stays where it is, and Up finds its way back
+    Remote *r = make(OTHER, "Mix", "x:V_up x:V_down x:C_up x:C_down");
+    boot(FINE, 1, &r);
+    tap_text("Mix");
+    key(K_RIGHT);   // C +
+    key(K_DOWN);    // C -
+    assert(chosen_tile(r, "x:C down"));
+    key(K_DOWN);    // the cell below is empty
+    assert(chosen_tile(r, "x:C down"));
+    key(K_RIGHT);   // Add, in the other column of that row
+    assert(chosen_tile(r, NULL));
+    key(K_UP);
+    assert(chosen_tile(r, "x:V down"));
+    // the one just added is shown, whether or not anything can be selected
+    for (int blue = 0; blue < 2; blue++) {
+        r = make(OTHER, "Mix", "x:Aa x:Bb x:Cc x:Dd x:Ee x:Ff x:Gg x:Hh x:Ii x:Jj x:Kk x:Ll");
+        for (int k = blue ? K_ACTION : K_UP; k <= (blue ? K_ACTION : K_RIGHT); k++) {
+            bool ok = remote_key(r, (Key)k, "x:Aa");
+            assert(ok);
+        }
+        boot(FINE, 1, &r);
+        screen_named(0, "x:Ll");
+        run(20);
+        screen_changed();
+        run(20);
+        lv_obj_t *column = lv_obj_get_parent(find_label(lv_screen_active(), "Ll"));
+        while (!lv_obj_is_clickable(column)) column = lv_obj_get_parent(column);
+        lv_obj_t *tile = column;
+        column = lv_obj_get_parent(tile);
+        lv_area_t a, b;
+        lv_obj_get_coords(tile, &a);
+        lv_obj_get_coords(column, &b);
+        assert(a.y1 >= b.y1 && a.y2 <= b.y2 && !lv_obj_has_state(tile, LV_STATE_CHECKED));
+    }
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -6294,6 +6392,8 @@ int main(int argc, char **argv)
     test_pair_mix();
     test_key_page();
     test_chosen_keys();
+    test_displaced_slots();
+    test_few_arrows();
     test_up_from_page_two();
     test_copy_focus_left_behind();
     test_copies_still_tried();

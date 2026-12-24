@@ -66,22 +66,22 @@ static bool reads_back(const char *path, const void *data, uint32_t len)
 }
 
 // Out of the way but kept, under the one other name a remote has, which the scan passes by. It takes the
-// place of one put there before, which goes only once that has worked.
+// place of one put there before, which goes only once that has worked. A .bak with no .old beside it is
+// what a power cut left of an earlier one, and stays.
 static bool put_aside(const char *dir, const char *file, const char *path)
 {
     char old[PATH_MAX_LEN], before[PATH_MAX_LEN];
     path_of(old, dir, file, "old");
     path_of(before, dir, file, "bak");
-    if (there(old) != ABSENT) {   // a move does not replace
+    bool replaced = there(old) != ABSENT;
+    if (replaced) {   // a move does not replace
         kode_file_delete(before);
         if (!kode_file_move(old, before)) return false;
     }
-    if (!kode_file_move(path, old)) {
-        kode_file_move(before, old);
-        return false;
-    }
-    kode_file_delete(before);
-    return true;
+    bool moved = kode_file_move(path, old);
+    if (replaced && moved) kode_file_delete(before);
+    else if (replaced) kode_file_move(before, old);
+    return moved;
 }
 
 // Replaces <file>.txt in dir. scratch is overwritten.
@@ -130,11 +130,12 @@ static bool remove_file(const char *path)
 // The .tmp goes first: left behind alone, it would bring the remote back.
 static bool remove_remote(const char *dir, const char *file)
 {
-    char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN], old[PATH_MAX_LEN];
+    char txt[PATH_MAX_LEN], tmp[PATH_MAX_LEN], old[PATH_MAX_LEN], before[PATH_MAX_LEN];
     path_of(txt, dir, file, "txt");
     path_of(tmp, dir, file, "tmp");
     path_of(old, dir, file, "old");
-    return remove_file(old) && remove_file(tmp) && remove_file(txt);
+    path_of(before, dir, file, "bak");
+    return remove_file(before) && remove_file(old) && remove_file(tmp) && remove_file(txt);
 }
 
 static bool is_name(const char *file)

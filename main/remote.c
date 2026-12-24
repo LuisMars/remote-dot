@@ -312,11 +312,21 @@ static bool arrange(const Learned *have, unsigned mask, bool more, Page *page)
     return true;
 }
 
-// The slot for a learned id, unless it is left to the keys.
-static const Slot *drawn(Kind kind, const char *id, bool all)
+// Whether some key sends id: a choice can leave an arrow, OK or Back with none.
+static bool on_some_key(const Remote *r, const char *id)
 {
-    const Slot *s = find_slot(kind, id);
-    return s && (all || !s->on_keys) ? s : NULL;
+    for (int k = 0; k < K_NONE; k++) {
+        const char *sent = layout_key(r, (Key)k);
+        if (sent && !strcmp(sent, id)) return true;
+    }
+    return false;
+}
+
+// The slot for a learned id, unless it is left to the keys.
+static const Slot *drawn(const Remote *r, const char *id, bool all)
+{
+    const Slot *s = find_slot(r->kind, id);
+    return s && (all || !s->on_keys || !on_some_key(r, id)) ? s : NULL;
 }
 
 // Splits the learned slots into pages; returns how many, and the arrangement of the one asked for. Without
@@ -331,12 +341,12 @@ static int paginate(const Remote *r, int want, bool all, Page *page)
     for (int g = 0; g < GROUP_MAX; g++)
         for (int i = 0; i < GROUP_IDS; i++) {
             const char *id = GROUPS[r->kind][g].id[i];
-            if (id && learned(r, id)) have.group[g][i] = drawn(r->kind, id, all);
+            if (id && learned(r, id)) have.group[g][i] = drawn(r, id, all);
         }
     for (int row = 0; row < CENTER_ROWS; row++)
         for (int i = 0; i < GROUP_IDS; i++) {
             const char *id = CENTER[r->kind][row].id[i];
-            if (id && learned(r, id)) have.center[row][i] = drawn(r->kind, id, all);
+            if (id && learned(r, id)) have.center[row][i] = drawn(r, id, all);
         }
 
     bool any = false;   // the groups hold every slot
@@ -731,8 +741,51 @@ int button_pair(const Remote *r, int at, bool *up)
     return -1;
 }
 
-// "<front> <label><end>" in the room a name has: front gives way first, then label. front is cut for a
-// label of `size` bytes, so that two halves of a pair are cut alike.
+// Where in a label the word, or the last character, that makes it half of a pair is: from *at, *length long.
+static bool sign_at(const char *label, size_t *at, size_t *length)
+{
+    for (const char *p = label + strspn(label, " "); *p; p += strcspn(p, " "), p += strspn(p, " ")) {
+        size_t n = strcspn(p, " ");
+        for (int i = 0; i < LIGHT_SIGN; i++)
+            for (int half = 0; half < 2; half++) {
+                size_t sign = strlen(SIGNS[i][half]);
+                bool whole = sign == n && !strncasecmp(p, SIGNS[i][half], n);
+                if (!whole && !(i == 1 && n > 1 && p[n - 1] == *SIGNS[i][half])) continue;
+                *at = (size_t)(p - label) + (whole ? 0 : n - 1);
+                *length = whole ? n : 1;
+                return true;
+            }
+    }
+    return false;
+}
+
+// label without `over` of its characters, from the words beside its sign: before it, then after it. Both
+// halves of a pair lose the same ones, so that they stay one.
+static void shorten(char out[LABEL_MAX], const char *label, int over)
+{
+    size_t at, length, n = strlen(label);
+    if (over <= 0 || !sign_at(label, &at, &length)) {
+        int keep = (int)n - (over > 0 ? over : 0);
+        while (keep > 0 && label[keep - 1] == ' ') keep--;
+        snprintf(out, LABEL_MAX, "%.*s", keep, label);
+        return;
+    }
+    bool attached = at && label[at - 1] != ' ';
+    int front = (int)at, back = (int)(n - at - length);
+    while (front && label[front - 1] == ' ') front--;
+    const char *rest = label + n - back;
+    while (*rest == ' ') rest++, back--;
+    int cut = over < front ? over : front;
+    front -= cut;
+    back = over - cut < back ? back - (over - cut) : 0;
+    while (front && label[front - 1] == ' ') front--;
+    while (back && rest[back - 1] == ' ') back--;
+    snprintf(out, LABEL_MAX, "%.*s%s%.*s%s%.*s", front, label, front && !attached ? " " : "", (int)length,
+             label + at, back ? " " : "", back, rest);
+}
+
+// "<front> <label><end>" in the room a name has: front gives way first, then label. size: of the longer
+// label of the two halves of a pair, or of the label, so that halves are cut alike.
 static void compose(char out[LABEL_MAX], const char *front, const char *label, const char *end, int size)
 {
     int room = LABEL_MAX - 1 - (int)strlen(end), left = room - size - 1;
@@ -740,9 +793,9 @@ static void compose(char out[LABEL_MAX], const char *front, const char *label, c
     while (cut > 0 && front[cut - 1] == ' ') cut--;
     if (cut > 0) snprintf(out, LABEL_MAX, "%.*s %s%s", cut, front, label, end);
     else {
-        cut = (int)strlen(label) < room ? (int)strlen(label) : room;
-        while (cut > 0 && label[cut - 1] == ' ') cut--;
-        snprintf(out, LABEL_MAX, "%.*s%s", cut, label, end);
+        char fitted[LABEL_MAX];
+        shorten(fitted, label, size - room);
+        snprintf(out, LABEL_MAX, "%.*s%s", room, fitted, end);
     }
 }
 
@@ -766,7 +819,7 @@ void copy_pair_names(const Remote *r, const Remote *from, int at, int other, boo
         attempt(a, from, first, size, n);
         attempt(b, from, second, size, n);
         n++;
-    } while (remote_name_taken(r, a, "") || remote_name_taken(r, b, ""));
+    } while (remote_name_taken(r, a, "") || remote_name_taken(r, b, "") || !strcasecmp(a, b));
 }
 
 void copy_name(const Remote *r, const Remote *from, int at, char out[LABEL_MAX])
@@ -777,10 +830,10 @@ void copy_name(const Remote *r, const Remote *from, int at, char out[LABEL_MAX])
     int other = button_pair(from, at, &up);
     if (other >= 0) {   // the other half is here behind the remote's name: so is this one
         const char *partner = button_label(from->kind, from->buttons[other].id);
-        int both = size > (int)strlen(partner) ? size : (int)strlen(partner);
+        if ((int)strlen(partner) > size) size = (int)strlen(partner);
         char theirs[LABEL_MAX];
-        attempt(theirs, from, partner, both, 1);
-        attempt(out, from, label, both, 1);
+        attempt(theirs, from, partner, size, 1);
+        attempt(out, from, label, size, 1);
         if (remote_name_taken(r, theirs, "") && !remote_name_taken(r, out, "")) return;
     }
     for (int n = 0;; n++) {

@@ -434,12 +434,11 @@ static void grid_page(const Remote *r)
         }
     }
     if (ui.cell >= n) ui.cell = n - 1;
-    if (selects(r)) {
-        lv_obj_t *chosen = ui.items[ui.count - n + ui.cell].obj;
-        lv_obj_set_state(chosen, LV_STATE_CHECKED, true);
-        lv_obj_update_layout(column);
-        lv_obj_scroll_to_view(chosen, LV_ANIM_OFF);
-    }
+    // on the chosen one, or the one just added, whether or not anything can be selected
+    lv_obj_t *chosen = ui.items[ui.count - n + ui.cell].obj;
+    if (selects(r)) lv_obj_set_state(chosen, LV_STATE_CHECKED, true);
+    lv_obj_update_layout(column);
+    lv_obj_scroll_to_view(chosen, LV_ANIM_OFF);
     settle_pairs(r, ui.count - n);
     if (!more) return;
     lv_obj_t *next = button(lv_screen_active(), DO_MORE, 0, LOOK_QUIET, 368, LIST_Y, 92, LIST_END - LIST_Y);
@@ -947,12 +946,16 @@ static void send_key(const Remote *r, const char *id, Key key)
 }
 
 // The cell the D-pad moves to, or -1: left and right in reading order, up and down in the column, past the
-// cells nothing is in. With Left or Right sending something, Up and Down read on as well.
+// cells nothing is in. With Left or Right sending something, Up and Down read on as well; and the one arrow
+// left, when the other three send, goes round.
 static int grid_step(const Remote *r, Key key)
 {
     GridCell cell[BUTTONS_MAX + 1];
     int n = grid_cells(r, cell), from = ui.cell, step = key == K_LEFT || key == K_UP ? -1 : 1;
     bool reading = key == K_LEFT || key == K_RIGHT || *r->keys[K_LEFT] || *r->keys[K_RIGHT];
+    int taken = 0;
+    for (int k = K_UP; k <= K_RIGHT; k++) taken += *r->keys[k] != 0;
+    if (taken == 3) return (from + step + n) % n;
     for (int i = from + step; i >= 0 && i < n; i += step)
         if (reading || cell[i].col == cell[from].col) return i;
     return -1;

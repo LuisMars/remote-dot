@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "ir_signal.h"
 #include "motion.h"
@@ -1453,6 +1454,46 @@ static void test_on_keys(void)
     }
 }
 
+// A choice can take an arrow, OK or Back off every key: it is then a button of the page like any other.
+static void test_displaced(void)
+{
+    static const char *const nav[K_NONE] = {"up", "down", "left", "right", "ok", "back"};
+    const Layout *l = &LAYOUTS[TV];
+    Placed p[PLACED_MAX];
+    unsigned keys = mask_of(TV, "up down left right ok back");
+    for (unsigned taken = 0; taken < 64; taken++) {
+        learn(&made, TV, (1u << l->count) - 1, false);
+        memset(made.keys, 0, sizeof made.keys);
+        unsigned want = ((1u << l->count) - 1) & ~keys;
+        for (int k = 0; k < K_NONE; k++) {
+            if (!(taken >> k & 1)) continue;
+            bool ok = remote_key(&made, (Key)k, "power");
+            assert(ok);
+            want |= mask_of(TV, nav[k]);
+        }
+        unsigned seen = 0;
+        for (int page = 0; page < layout_pages(&made); page++) {
+            int n = layout_place(&made, page, p);
+            for (int i = 0; i < n; i++)
+                if (p[i].slot) seen |= 1u << (p[i].slot - l->slots);
+        }
+        if (seen != want) printf("taken %u: seen %x, not %x\n", taken, seen, want);
+        assert(seen == want);
+    }
+    // sent by another key, it stays off the screen
+    memset(made.keys, 0, sizeof made.keys);
+    bool ok = remote_key(&made, K_UP, "vol_up") && remote_key(&made, K_DOWN, "up");
+    assert(ok);
+    unsigned seen = 0;
+    for (int page = 0; page < layout_pages(&made); page++) {
+        int n = layout_place(&made, page, p);
+        for (int i = 0; i < n; i++)
+            if (p[i].slot) seen |= 1u << (p[i].slot - l->slots);
+    }
+    assert(!(seen & mask_of(TV, "up")) && seen & mask_of(TV, "down"));
+    memset(made.keys, 0, sizeof made.keys);
+}
+
 static const Placed *placed(const Placed *p, int n, const char *id)
 {
     for (int i = 0; i < n; i++)
@@ -2557,6 +2598,17 @@ static void test_store_aside(void)
         fake_no_move(false);
         fake_bad_table(false);
     }
+    // a .bak is what a power cut left: with no .old beside it, it is all there is of one put aside before
+    drop(&lib);
+    fresh();
+    assert(store_save(big("Kept")).ok);
+    put_file(F(A ".bak"), NEW);
+    fake_bad_table(true);
+    assert(store_save(sample(A, "Over", 1)).ok && holds(F(A ".bak"), NEW));
+    fake_bad_table(false);
+    // and it goes with its remote
+    assert(store_delete(sample(A, "Over", 1)).ok && !has(F(A ".bak")) && !has(F(A ".old")) && !has(F(A ".txt")));
+
     // and one put aside before is not lost to a move that then fails
     drop(&lib);
     fresh();
@@ -2795,6 +2847,57 @@ static void test_key_choices(void)
     assert(!text_ok(HEAD "button x:a\nraw 100 200\nkey up x:a\nend\n"));
 }
 
+// A name cut to fit keeps the word or the character that makes it half of a pair.
+static void test_long_pair_names(void)
+{
+    Signal s = nec(1);
+    static const struct { const char *up, *down; } NAMES[] = {
+        {"Bedroom speaker volume +", "Bedroom speaker volume -"}, {"Living room Channel up", "Living room Channel down"},
+        {"Kitchen speaker vol up", "Kitchen speaker vol down"}, {"Downstairs hall vol+", "Downstairs hall vol-"},
+        {"Up in the attic volume", "Down in the attic volume"}, {"Reading lamp brighter", "Reading lamp dimmer"}};
+    for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++) {
+        bar = (Remote){.kind = OTHER, .name = "Living room soundbar", .sends = 1};
+        char id[LABEL_MAX + 2];
+        snprintf(id, sizeof id, "x:%s", NAMES[i].up);
+        bool ok = remote_set(&bar, id, &s, 1);
+        snprintf(id, sizeof id, "x:%s", NAMES[i].down);
+        ok = ok && remote_set(&bar, id, &s, 1);
+        assert(ok);
+        mix = (Remote){.kind = OTHER, .name = "Mix", .sends = 1};
+        for (int copy = 0; copy < 4; copy++) {   // as named, then three clashes
+            char name[2][LABEL_MAX];
+            copy_pair_names(&mix, &bar, 0, 1, false, name[0], name[1]);
+            assert(strcasecmp(name[0], name[1]));
+            for (int half = 0; half < 2; half++) {
+                snprintf(id, sizeof id, "x:%s", name[half]);
+                assert(!remote_button(&mix, id));
+                ok = remote_set(&mix, id, &s, 1);
+                assert(ok);
+            }
+            bool up;
+            int other = button_pair(&mix, mix.count - 2, &up);
+            if (other != mix.count - 1 || !up) printf("copy %d: '%s' and '%s'\n", copy, name[0], name[1]);
+            assert(other == mix.count - 1 && up);
+        }
+        // one at a time: the halves still find each other
+        mix = (Remote){.kind = OTHER, .name = "Mix", .sends = 1};
+        for (int copy = 0; copy < 3; copy++)
+            for (int half = 0; half < 2; half++) {
+                char name[LABEL_MAX];
+                copy_name(&mix, &bar, half, name);
+                snprintf(id, sizeof id, "x:%s", name);
+                assert(!remote_button(&mix, id));
+                ok = remote_set(&mix, id, &s, 1);
+                assert(ok);
+                bool up;
+                if (!half) continue;
+                int other = button_pair(&mix, mix.count - 1, &up);
+                if (other != mix.count - 2 || up) printf("single %d: '%s' after '%s'\n", copy, name, mix.buttons[mix.count - 2].id);
+                assert(other == mix.count - 2 && !up);
+            }
+    }
+}
+
 // The grid as text: a row a line, "." for an empty cell, a pair's halves marked + and -.
 static void grid_is(const char *names, const char *want)
 {
@@ -2900,6 +3003,7 @@ int main(void)
     test_move();
     test_pairs();
     test_pair_names();
+    test_long_pair_names();
     test_key_choices();
     test_grid_cells();
     test_move_pairs();
@@ -2916,6 +3020,7 @@ int main(void)
     test_slots();
     test_layouts();
     test_on_keys();
+    test_displaced();
     test_tv();
     test_arrangement();
     test_keys();
