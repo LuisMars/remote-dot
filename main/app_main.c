@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The screen, buttons, clock and feedback in one Active Object; the slow jobs in app_main's task.
 #include "app.h"
+#include "chime.h"
+#include "esp_heap_caps.h"
 #include "kode.h"
 #include "kode_log.h"
 #include "kode_sys.h"
@@ -23,9 +25,6 @@ KODE_APP_MANIFEST("Remote Dot", "tools");
 #define CARRIER_HZ  38000
 #define SEND_GAP_MS 25       // silence between copies
 #define REPEAT_MS   110      // the least time from one send to the next, so that holds are paced
-#define NOTE_MS     70
-#define NOTE_GAP_MS 100      // from one note's start to the next
-#define TONE_AMP    25       // per cent, as kode_audio_tone plays
 #define STACK_BYTES (12 * 1024)   // LVGL draws here, and learner_feed takes 1 KB
 
 static QueueHandle_t jobs, answers;
@@ -75,21 +74,20 @@ static const Cue CUES[] = {
 };
 
 static struct {
-    const uint16_t *note;   // the next one to play, or NULL
-    uint32_t note_at, led_at, led_ms;
+    uint32_t led_at, led_ms;
     bool fade, off_due;   // off_due: the LED would not go out yet
+    bool sounding;        // the speaker is still reading chime
 } cue;
+
+static QActive *ear;     // told when a sound has ended
+static int16_t *chime;   // one cue's sound, lent to the speaker while it plays
 
 static void led_off(void) { cue.off_due = kode_sys_led_set_rgb(0, 0, 0) != KODE_OK; }
 
-// Every tick: the next note when it is due, and the end (or fade) of a flash.
+// Every tick: the end (or fade) of a flash.
 static void cue_step(void)
 {
     uint32_t now = lv_tick_get();
-    if (cue.note && *cue.note && (int32_t)(now - cue.note_at) >= 0) {
-        kode_sys_audio_tone(*cue.note++, NOTE_MS, TONE_AMP);   // refused when the speaker is busy
-        cue.note_at = now + NOTE_GAP_MS;
-    }
     if (cue.off_due) led_off();
     if (!cue.led_ms) return;
     uint32_t gone = now - cue.led_at;
@@ -101,6 +99,14 @@ static void cue_step(void)
         const Cue *c = &CUES[FEEL_DONE];
         kode_sys_led_set_rgb(c->r * left / cue.led_ms, c->g * left / cue.led_ms, c->b * left / cue.led_ms);
     }
+}
+
+// A cue that comes while another sounds stays silent: its light and touch still tell.
+static void sound(const uint16_t *notes)
+{
+    if (!notes[0] || cue.sounding) return;
+    if (!chime) chime = heap_caps_malloc(CHIME_MAX * sizeof *chime, MALLOC_CAP_SPIRAM);
+    if (chime) cue.sounding = kode_sys_audio_play(ear, chime, chime_render(notes, chime)) == KODE_OK;
 }
 
 void feel(Feel what)
@@ -118,9 +124,8 @@ void feel(Feel what)
     cue.led_at = lv_tick_get();
     cue.led_ms = c->led_ms;
     cue.fade = what == FEEL_DONE;
-    cue.note = c->note;   // replaces what was left of the last one
-    cue.note_at = cue.led_at;
     cue_step();
+    sound(c->note);
 }
 
 // ---- the worker ----
@@ -286,6 +291,7 @@ static QState running(App *me, const QEvt *e)
         }
         QTimeEvt_armX(&me->tick, KQP_TICKS_PER_MS(20), 0);
         break;
+    case AUDIO_DONE_SIG: cue.sounding = false; break;
     case RENDER: kscreen_tick(&me->screen); break;
     case TOUCH_EVT_SIG: kscreen_touch(&me->screen, (const TouchEvt *)e); break;
     case DISPLAY_REPAINT_SIG: kscreen_repaint(&me->screen); break;
@@ -316,6 +322,7 @@ static QState opening(App *me, const QEvt *e)
 static QState initial(App *me, const void *par)
 {
     (void)par;
+    ear = &me->super;
     QActive_subscribe(&me->super, BUTTON_EVT_SIG);
     kscreen_start(&me->screen);
     return Q_TRAN(&opening);

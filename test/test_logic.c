@@ -7,6 +7,7 @@
 #include "ir_signal.h"
 #include "kode.h"
 #include "remote.h"
+#include "chime.h"
 #include "store.h"
 
 // fake_kode.c
@@ -1501,6 +1502,25 @@ static void test_store_failures(void)
     drop(&lib);
 }
 
+// A cue must not clip, start or stop hard, or jump between samples: all of that is heard as a click.
+static void test_chimes(void)
+{
+    static int16_t out[CHIME_MAX];
+    static const uint16_t cues[][CHIME_NOTES + 1] = {
+        {784}, {1047}, {988, 784}, {1047, 1568}, {1047, 1319, 1568}, {1047, 1319, 1047, 1568}, {1568, 1568, 1568, 1568}};
+    for (size_t c = 0; c < sizeof cues / sizeof cues[0]; c++) {
+        size_t n = chime_render(cues[c], out);
+        assert(n > 0 && n <= CHIME_MAX);
+        int peak = 0;
+        for (size_t i = 0; i < n; i++) peak = abs(out[i]) > peak ? abs(out[i]) : peak;
+        assert(peak > CHIME_PEAK / 4 && peak <= CHIME_PEAK);
+        assert(abs(out[0]) < 20 && abs(out[n - 1]) < 20);
+        // no steeper than the highest note at full height
+        for (size_t i = 1; i < n; i++) assert(abs(out[i] - out[i - 1]) <= CHIME_PEAK * 22 / 100);
+    }
+    assert(chime_render((const uint16_t[]){0}, out) == 0);
+}
+
 int main(void)
 {
     test_self_checked();
@@ -1524,6 +1544,7 @@ int main(void)
     test_store_restore();
     test_store_many();
     test_store_failures();
+    test_chimes();
     puts("logic ok");
     return 0;
 }
