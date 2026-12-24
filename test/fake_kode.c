@@ -17,6 +17,8 @@ static char root[64], error[128];
 static bool card = true, power_cut;
 static int calls, fail_at;
 static const char *unreadable;
+static int bad_table;   // internal files over 4 KB: 1 read short, 2 cannot be read
+static bool full;       // internal storage takes nothing more
 
 static int remove_one(const char *path, const struct stat *st, int type, struct FTW *ftw)
 {
@@ -50,7 +52,12 @@ void fake_reset(void)
     power_cut = false;
     calls = fail_at = 0;
     unreadable = NULL;
+    bad_table = 0;
+    full = false;
 }
+
+void fake_bad_table(int mode) { bad_table = mode; }
+void fake_full(bool on) { full = on; }
 
 void fake_card(bool in) { card = in; }
 
@@ -119,6 +126,14 @@ const uint8_t *kode_file_read_bytes(const char *path, uint32_t *len)
     assert(buffer && fread(buffer, 1, (size_t)size, f) == (size_t)size);
     fclose(f);
     *len = (uint32_t)size;
+    if (bad_table && size > 4096 && !strncmp(path, "flash", 5)) {
+        if (bad_table == 2) {
+            *len = 0;
+            fails("the volume is not there or the call failed");
+            return NULL;
+        }
+        *len = 4096;
+    }
     return buffer;
 }
 
@@ -127,6 +142,7 @@ bool kode_file_write_bytes(const char *path, const void *data, uint32_t len)
     char real[256];
     bool ok = enter(path, real, sizeof real);
     if (!ok && !card && !strncmp(path, "sd", 2)) return false;
+    if (ok && full && !strncmp(path, "flash", 5)) ok = fails("no space left");
     FILE *f = fopen(real, "wb");
     if (!f) return fails("the folder above does not exist");
     // a failed write leaves the file cut

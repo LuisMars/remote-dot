@@ -20,6 +20,8 @@ void fake_card(bool in);
 void fake_fail(int n, bool forever);
 int fake_calls(void);
 void fake_unreadable(const char *path);
+void fake_bad_table(int mode);
+void fake_full(bool on);
 void fake_real(const char *path, char *out, size_t cap);
 
 #define feed(X, t) learner_feed(&l, (X).us, (X).n, (t))
@@ -1806,9 +1808,14 @@ static void test_store_damaged(void)
     fresh();
     put_file(F(A ".txt"), CUT);
     put_file(F(B ".txt"), OLD);
-    put_file(S(A ".txt"), NEW);
+    put_file(S(A ".txt"), CUT);
     StoreResult result = reload(&lib);
     assert(result.ok && result.damaged == 1 && lib.count == 1 && !strcmp(lib.items[0]->file, B));
+    assert(holds(F(A ".txt"), CUT) && holds(S(A ".txt"), CUT));
+    // with a whole copy on the card, that one is loaded, and neither file changes
+    put_file(S(A ".txt"), NEW);
+    result = reload(&lib);
+    assert(result.ok && !result.damaged && !result.can_restore && lib.count == 2);
     assert(holds(F(A ".txt"), CUT) && holds(S(A ".txt"), NEW));
     assert(store_sync(&lib).ok && holds(S(A ".txt"), NEW));
 
@@ -1830,8 +1837,8 @@ static void test_store_repair(void)
 {
     static Library lib;
     damage();
-    StoreResult result = reload(&lib);
-    assert(result.damaged == 1 && result.can_restore && !lib.count && holds(F(A ".txt"), CUT));
+    StoreResult result;
+    drop(&lib);
     result = store_restore(&lib);
     assert(result.ok && !result.backup_failed && !result.can_restore && lib.count == 1);
     assert(holds(F(A ".txt"), OLD) && !has(F(A ".tmp")) && holds(S(A ".txt"), OLD));
@@ -1851,7 +1858,8 @@ static void test_store_repair(void)
                 assert(holds(S(A ".txt"), OLD));
                 if (load) reload(&lib);
                 if (!lib.count) assert(store_restore(&lib).ok);
-                assert(lib.count == 1 && holds(F(A ".txt"), OLD));
+                // restored, or loaded from the card with the damaged file left for a save to replace
+                assert(lib.count == 1 && (holds(F(A ".txt"), OLD) || (load && holds(F(A ".txt"), CUT))));
                 assert(reload(&lib).ok && lib.count == 1);
                 if (!reached) break;
                 assert(n < 100);
@@ -1997,6 +2005,7 @@ static void test_store_many(void)
         snprintf(path, sizeof path, F("%08x.txt"), i);
         put_file(path, CUT);
     }
+    fake_card(false);   // or the card's copies would stand in
     assert(reload(&lib).damaged == 30 && !lib.count);
 }
 
@@ -2273,6 +2282,77 @@ static void test_store_leftovers(void)
     assert(store_new_file(file) && strlen(file) == 8);
 }
 
+// The whole of a file that file_text has no room for; good until the next call.
+static const char *long_text(const char *path, size_t *len)
+{
+    static char text[16384];
+    char real[256];
+    fake_real(path, real, sizeof real);
+    FILE *f = fopen(real, "rb");
+    assert(f);
+    *len = fread(text, 1, sizeof text - 1, f);
+    text[*len] = 0;
+    fclose(f);
+    return text;
+}
+
+// Over 4 KB: two signals of 512 durations.
+static const Remote *big(const char *name)
+{
+    static Remote r;
+    Signal two[2] = {{.n = 511}, {.n = 511}};
+    for (int i = 0; i < 511; i++) two[0].us[i] = two[1].us[i] = 560;
+    r = *sample(A, name, 1);
+    assert(remote_set(&r, "vol_up", two, 2));
+    return &r;
+}
+
+// Internal storage that lists a file and does not give it back whole, or takes nothing more.
+static void test_store_faults(void)
+{
+    static Library lib;
+    static char was[16384];
+    size_t len;
+    for (int mode = 1; mode <= 2; mode++) {
+        drop(&lib);
+        fresh();
+        assert(store_save(big("Old")).ok);
+        assert(strlen(long_text(F(A ".txt"), &len)) > 4096);
+        strcpy(was, long_text(F(A ".txt"), &len));
+        fake_bad_table(mode);
+        // the card's copy stands in, and nothing is called damaged
+        StoreResult result = reload(&lib);
+        assert(result.ok && !result.damaged && !result.backup_failed && !result.can_restore && lib.count == 1);
+        assert(!strcmp(lib.items[0]->name, "Old") && lib.items[0]->buttons[0].signal[1].n == 511);
+        result = store_sync(&lib);
+        assert(result.ok && !result.backup_failed);
+        // a save that cannot be read back says so, and both copies stay
+        assert(!store_save(big("New")).ok);
+        assert(!strcmp(long_text(F(A ".txt"), &len), was) && !strcmp(long_text(S(A ".txt"), &len), was));
+        fake_bad_table(0);
+        assert(reload(&lib).ok && lib.count == 1 && !strcmp(lib.items[0]->name, "Old"));
+    }
+
+    // full
+    fake_full(true);
+    StoreResult result = store_save(big("New"));
+    assert(!result.ok);
+    assert(!strcmp(long_text(F(A ".txt"), &len), was) && !strcmp(long_text(S(A ".txt"), &len), was));
+    result = reload(&lib);
+    assert(result.ok && !result.damaged && lib.count == 1 && !strcmp(lib.items[0]->name, "Old"));
+    fake_full(false);
+    assert(!strcmp(long_text(F(A ".txt"), &len), was));
+
+    // without a whole copy on the card it is still told as damaged
+    fake_card(false);
+    fake_bad_table(1);
+    result = reload(&lib);
+    assert(result.damaged == 1 && !lib.count);
+    fake_card(true);
+    fake_bad_table(0);
+    drop(&lib);
+}
+
 // A cue must not clip, start or stop hard, or jump between samples: all of that is heard as a click.
 static void test_chimes(void)
 {
@@ -2332,6 +2412,7 @@ int main(void)
     test_link_wait();
     test_refused();
     test_store_leftovers();
+    test_store_faults();
     test_chimes();
     puts("logic ok");
     return 0;

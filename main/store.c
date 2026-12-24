@@ -57,6 +57,14 @@ static State read_remote(const char *dir, const char *file, const char *end, Rem
     return FOUND;
 }
 
+// Whether the file gives back exactly these bytes. A volume may take a file and not return all of it.
+static bool reads_back(const char *path, const void *data, uint32_t len)
+{
+    uint32_t got;
+    const uint8_t *bytes = kode_file_read_bytes(path, &got);
+    return bytes && got == len && !memcmp(bytes, data, len);
+}
+
 // Replaces <file>.txt in dir. scratch is overwritten.
 static bool put(const char *dir, const char *file, const void *data, uint32_t len, Remote *scratch)
 {
@@ -74,7 +82,8 @@ static bool put(const char *dir, const char *file, const void *data, uint32_t le
             old = FOUND;
         }
     }
-    if (!kode_file_write_bytes(tmp, data, len)) return false;
+    // the old file goes only once the new one has been read back whole
+    if (!kode_file_write_bytes(tmp, data, len) || !reads_back(tmp, data, len)) return false;
     if (old == FOUND && !kode_file_delete(txt)) return false;
     return kode_file_move(tmp, txt);
 }
@@ -290,8 +299,14 @@ StoreResult store_load(Library *lib)
             free(entries);
             return result;
         }
-        if (!recover(FLASH, &entries[i], spare)) result.ok = false;
+        bool sound = recover(FLASH, &entries[i], spare);
         State state = read_entry(FLASH, &entries[i], spare);
+        // The card's copy stands in for a file the Dot cannot give back whole. That file stays as it is.
+        if ((state == BAD || state == FAILED) && read_remote(SD, entries[i].file, "txt", spare) == FOUND) {
+            state = FOUND;
+            sound = true;
+        }
+        if (!sound) result.ok = false;
         if (state == FOUND) insert(lib, REMOTES_MAX, &spare);
         else if (state == BAD) result.damaged++;
         else if (state == FAILED) result.ok = false;
@@ -341,7 +356,8 @@ StoreResult store_sync(const Library *lib)
         uint32_t len, old_len;
         State state, old_state;
         uint8_t *data = copy_file(path, &len, &state);
-        if (state == FAILED) {
+        // one the card holds whole needs nothing from here
+        if (state == FAILED && read_remote(SD, file, "txt", scratch) != FOUND) {
             result.ok = false;
             result.backup_failed = true;
         }
