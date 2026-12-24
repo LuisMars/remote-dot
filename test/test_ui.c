@@ -3,6 +3,7 @@
 #include "app.h"
 #include "faces.h"
 #include "icons.h"
+#include "pick.h"
 #include "skin.h"
 #include "teach.h"
 #include "typing.h"
@@ -609,6 +610,7 @@ static void tap_slot(const Remote *r, int page, const char *id)
 
 static lv_obj_t *find_label(lv_obj_t *from, const char *text)
 {
+    if (lv_obj_is_hidden(from)) return NULL;
     if (lv_obj_check_type(from, &lv_label_class) && !lv_obj_is_hidden(from) && strstr(lv_label_get_text(from), text))
         return from;
     for (uint32_t i = 0; i < lv_obj_get_child_count(from); i++) {
@@ -4789,6 +4791,17 @@ static void test_copied_send(void)
 
 static bool same_bytes(const Signal *a, const Signal *b) { return a->n == b->n && !memcmp(a->us, b->us, a->n * sizeof a->us[0]); }
 
+// Taps the i-th tile of a list to choose from, scrolled into view.
+static void tap_pick(int i)
+{
+    lv_obj_t *o = pick_show(i);
+    assert(o);
+    run(20);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+}
+
 // Scrolls a tile into view and taps it: the i-th of the list on screen, headings not counted.
 static void tap_tile(lv_obj_t *column, int i)
 {
@@ -4947,20 +4960,14 @@ static void test_mix(void)
     shot("tick");
 
     // ticked in the order tapped; tapping again takes it out, and the rest close up
-    lv_obj_t *column = column_of("Soundbar");
-    tap_tile(column, 2);   // Soundbar Power: the soundbar's slots come in its own order
-    column = column_of("Soundbar");
-    tap_tile(column, 0);
-    column = column_of("Soundbar");
-    tap_tile(column, 3);
+    tap_pick(2);   // Soundbar Power: the soundbar's slots come in its own order
+    tap_pick(0);
+    tap_pick(3);
     assert(says("3 chosen") && says("Done"));
-    column = column_of("Soundbar");
-    tap_tile(column, 2);
+    tap_pick(2);
     assert(says("2 chosen"));
-    column = column_of("Soundbar");
-    tap_tile(column, 6);   // Fan Power
-    column = column_of("Soundbar");
-    tap_tile(column, 2);
+    tap_pick(6);   // Fan Power
+    tap_pick(2);
     assert(says("4 chosen"));
     run(20);
     shot("tick_four");
@@ -5020,7 +5027,7 @@ static void test_mix(void)
     type_keys("sofa");
     tap_key("Done");
     static const int order[] = {3, 2, 5, 0, 1, 4};   // amp volume, amp power, fan power, TV power, TV volume, amp night
-    for (int i = 0; i < 6; i++) tap_tile(column_of("Soundbar"), order[i]);
+    for (int i = 0; i < 6; i++) tap_pick(order[i]);
     shot("tick_clash");
     tap_text("Done");
     done(true);
@@ -5034,6 +5041,46 @@ static void test_mix(void)
 }
 
 // One other remote, four, and as many as there can be beside a new one; and more than a remote holds.
+// A list of hundreds is not all made, and a tick or a step of the D-pad changes it where it stands.
+static void only_the_near_are_built(void)
+{
+    lv_obj_t *column = column_of("TV");
+    int made = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(column); i++)
+        made += lv_obj_is_clickable(lv_obj_get_child(column, (int32_t)i));
+    if (made > 24) printf("%d tiles made\n", made);
+    assert(made <= 24);
+}
+
+static void test_tick_in_place(void)
+{
+    Remote *r[] = {make(TV, "TV", NULL), make(TV, "Bedroom TV", NULL), make(TV, "Kitchen", NULL)};
+    boot(FINE, 3, r);
+    tap_text("Add\nremote");
+    tap_text("Mix");
+    type_keys("all");
+    tap_key("Done");
+    lv_obj_t *column = column_of("TV");
+    lv_obj_set_user_data(column, (void *)1);   // a new one would not have it
+    tap_pick(1);
+    assert(says("1 chosen") && says("Done"));
+    key(K_DOWN);
+    key(K_DOWN);
+    key(K_ACTION);
+    key(K_DOWN);
+    assert(says("2 chosen"));
+    tap_pick(1);
+    for (int i = 0; i < 40; i++) key(K_DOWN);
+    assert(says("Kitchen") && says("1 chosen"));
+    assert(column_of("TV") == column && lv_obj_get_user_data(column));
+    // dragged back to the top, what was ticked there still is
+    lv_obj_scroll_to_y(column, 0, LV_ANIM_OFF);
+    run(20);
+    lv_obj_t *first = pick_show(0);
+    assert(first && lv_obj_get_user_data(column));
+    shot("tick_in_place");
+}
+
 static void test_mix_many(void)
 {
     static const char *const names[] = {"TV", "Soundbar", "Fan", "Lights", "Bedroom TV", "Projector",
@@ -5058,7 +5105,8 @@ static void test_mix_many(void)
         tap_text("Mix");
         type_keys("all");
         tap_key("Done");
-        tap_tile(column_of("Soundbar"), 0);
+        tap_pick(0);
+        only_the_near_are_built();
         shot(count == 4 ? "tick_four_remotes" : "tick_sixteen");
     }
 
@@ -5069,12 +5117,13 @@ static void test_mix_many(void)
     tap_text("Mix");
     type_keys("all");
     tap_key("Done");
-    for (int i = 0; i < 49; i++) tap_tile(column_of("Fan"), i);
+    only_the_near_are_built();
+    for (int i = 0; i < 49; i++) tap_pick(i);
     assert(says("48 is the limit"));
     shot("tick_full");
-    tap_tile(column_of("Fan"), 0);
+    tap_pick(0);
     assert(says("47 chosen"));
-    tap_tile(column_of("Fan"), 48);
+    tap_pick(48);
     assert(says("48 chosen"));
     tap_text("Done");
     done(true);
@@ -5628,6 +5677,7 @@ int main(int argc, char **argv)
     test_copy_added();
     test_mix();
     test_mix_many();
+    test_tick_in_place();
     test_copy_taught();
     test_move();
     test_up_from_page_two();

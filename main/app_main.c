@@ -308,7 +308,13 @@ typedef struct {
 
 static App app;
 static bool turned;
-static QEvtPtr events[2 * KQP_AO_QUEUE_LEN];
+// A published event is posted with no margin, and a full queue is an assert that resets the board. This has to
+// hold all that can arrive during one long step: the 32 blocks of the small pool (touch samples, which come
+// every 10 ms under a moving finger, button events and the rest of the small ones), the app's tick, the
+// render, the sound's end, an accelerometer and a tag answer, four from the display and the power warning:
+// 32 + 10 = 42.
+static QEvtPtr events[4 * KQP_AO_QUEUE_LEN];
+_Static_assert(Q_DIM(events) >= KQP_SMALL_POOL_COUNT + 16, "the queue can be overrun by a long step");
 static StackType_t stack[STACK_BYTES / sizeof(StackType_t)];
 
 // Held sideways, the infrared edge at the top. CONFIG_KSCREEN_ROTATE_PAD turns the pad with it. The app

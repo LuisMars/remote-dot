@@ -14,11 +14,21 @@
 #define SHOWN   318                 // and how high it is
 #define HEADING 36
 #define MARK    36                  // the circle a ticked tile has its number in
+#define ROW     (TILE_H + GAP)
+#define AHEAD   (2 * ROW)           // how far past what shows the ticks' tiles are made
+#define POOL    24                  // more tiles than that stretch ever holds
 #define ON_DONE (-1)
 #define NOWHERE (-2)
 
 // A remote of the library, and on the list of its buttons one of them.
 typedef struct { uint8_t remote, button; } Choice;
+
+// One of the tiles the list of ticks is shown with, and what it shows.
+typedef struct {
+    lv_obj_t *tile, *name, *mark, *number;
+    int cell, ticked;              // cell -1: not in use
+    bool chosen;
+} Made;
 
 static struct {
     const Remote *except;
@@ -31,6 +41,11 @@ static struct {
     bool follow;                   // the D-pad moved: scroll to it
     int y;                         // how far the list is scrolled
     lv_obj_t *column;
+    // the list of ticks only: it can hold hundreds, so only the tiles near what shows are made, and a tick
+    // or a step of the D-pad changes them where they are
+    int32_t top[CELLS];            // where each cell is in the column
+    Made slot[POOL];
+    lv_obj_t *title, *done;
 } p;
 
 static bool offered(int i)
@@ -86,14 +101,24 @@ static int ticked(Choice c)
 
 // ---- screens ----
 
-static void title(const char *s, int width)
+static void set_title(const char *s, int width)
 {
     lv_point_t size;
     lv_text_get_size(&size, s, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_obj_t *o;
-    int height = name_text(lv_screen_active(), s, size.x > width ? &kui_font_button : &kui_font_name, width, 1, &o);
-    lv_obj_set_style_text_color(o, lv_color_hex(skin->text), 0);
-    lv_obj_set_pos(o, 164, ARROW_Y - height / 2);
+    const lv_font_t *font = size.x > width ? &kui_font_button : &kui_font_name;
+    int height = lv_font_get_line_height(font);
+    lv_obj_set_style_text_font(p.title, font, 0);
+    lv_obj_set_size(p.title, width, height);
+    lv_obj_set_pos(p.title, 164, ARROW_Y - height / 2);
+    lv_label_set_text(p.title, s);
+}
+
+static void title(const char *s, int width)
+{
+    p.title = text(lv_screen_active(), "", &kui_font_name, width);
+    lv_label_set_long_mode(p.title, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_color(p.title, lv_color_hex(skin->text), 0);
+    set_title(s, width);
 }
 
 static lv_obj_t *tile(int cell, Look look, int x, int y, int w, int h)
@@ -130,8 +155,8 @@ static void remote_tiles(void)
     }
 }
 
-// The buttons of one remote, from y down. Returns where they end.
-static int button_tiles(int remote, int y, int *rows)
+// The buttons of the one remote being copied from.
+static void button_tiles(int remote)
 {
     const Remote *r = screen_library()->items[remote];
     uint8_t at[BUTTONS_MAX];
@@ -139,27 +164,90 @@ static int button_tiles(int remote, int y, int *rows)
     for (int i = 0; i < n; i++) {
         int cell = p.cells++;
         p.cell[cell] = (Choice){(uint8_t)remote, at[i]};
-        p.row[cell] = (uint16_t)(*rows + i / 2);
-        int number = ticked(p.cell[cell]);
-        lv_obj_t *o = tile(cell, number < 0 ? LOOK_KEY : LOOK_SOLID, i % 2 * (TILE_W + GAP),
-                           y + i / 2 * (TILE_H + GAP), TILE_W, TILE_H);
-        name_on(o, button_label(r->kind, r->buttons[at[i]].id), TILE_W, p.many ? MARK + 10 : 0);
-        if (!p.many) continue;
-        // an empty circle to begin with, so that nothing moves when it is ticked
-        lv_obj_t *mark = box(o, 10, (TILE_H - MARK) / 2, MARK, MARK);
-        fill(mark, number < 0 ? skin->bg : skin->accent, LV_RADIUS_CIRCLE);
-        if (number < 0) continue;
-        char digits[12];
-        snprintf(digits, sizeof digits, "%d", number + 1);
-        lv_obj_t *label = text(mark, digits, &kui_font_button, LV_SIZE_CONTENT);
-        lv_obj_set_style_text_color(label, lv_color_hex(skin->bg), 0);
-        lv_obj_center(label);
+        p.row[cell] = (uint16_t)(i / 2);
+        lv_obj_t *o = tile(cell, LOOK_KEY, i % 2 * (TILE_W + GAP), i / 2 * ROW, TILE_W, TILE_H);
+        name_on(o, button_label(r->kind, r->buttons[at[i]].id), TILE_W, 0);
     }
-    *rows += (n + 1) / 2;
-    return y + (n + 1) / 2 * (TILE_H + GAP);
 }
 
-// Every remote's buttons under its name. The column's children are remembered to scroll to.
+// ---- the list of ticks ----
+
+static int column_of(int cell) { return cell && p.row[cell - 1] == p.row[cell]; }
+
+// Whether the cell is in the first row under its remote's name.
+static bool under_name(int cell)
+{
+    int first = cell - column_of(cell);
+    return !first || p.cell[first - 1].remote != p.cell[first].remote;
+}
+
+// Puts a slot's tile where the cell is, with what it says now.
+static void fill_slot(Made *s, int cell)
+{
+    int number = ticked(p.cell[cell]);
+    bool chosen = cell == p.cursor;
+    if (s->cell == cell && s->ticked == number && s->chosen == chosen) return;
+    if (s->cell != cell) {
+        const Remote *r = screen_library()->items[p.cell[cell].remote];
+        const char *name = button_label(r->kind, r->buttons[p.cell[cell].button].id);
+        lv_point_t size;
+        int width = lv_obj_get_style_width(s->name, 0), most = 2 * lv_font_get_line_height(&kui_font_button);
+        lv_text_get_size(&size, name, &kui_font_button, 0, 0, width, LV_TEXT_FLAG_NONE);
+        lv_obj_set_height(s->name, size.y < most ? size.y : most);
+        lv_label_set_text(s->name, name);
+        lv_obj_set_pos(s->tile, column_of(cell) * (TILE_W + GAP), p.top[cell]);
+        lv_obj_set_hidden(s->tile, false);
+    }
+    s->cell = cell;
+    s->ticked = number;
+    s->chosen = chosen;
+    lv_obj_set_style_bg_color(s->tile, lv_color_hex(number < 0 ? skin->key : skin->tint), 0);
+    lv_obj_set_style_text_color(s->tile, lv_color_hex(number < 0 ? skin->text : skin->tint_text), 0);
+    lv_obj_set_state(s->tile, LV_STATE_CHECKED, chosen);
+    // an empty circle to begin with, so that nothing moves when it is ticked
+    lv_obj_set_style_bg_color(s->mark, lv_color_hex(number < 0 ? skin->bg : skin->accent), 0);
+    char digits[12] = "";
+    if (number >= 0) snprintf(digits, sizeof digits, "%d", number + 1);
+    lv_label_set_text(s->number, digits);
+}
+
+// Gives the slots the cells on and near what shows. A cell keeps its slot while it stays there.
+static void show_window(void)
+{
+    int from = lv_obj_get_scroll_y(p.column) - AHEAD, to = lv_obj_get_scroll_y(p.column) + SHOWN + AHEAD;
+    int first = 0;
+    while (first < p.cells && p.top[first] + TILE_H <= from) first++;
+    int end = first;
+    while (end < p.cells && end - first < POOL && p.top[end] < to) end++;
+    for (int cell = first; cell < end; cell++) fill_slot(&p.slot[cell % POOL], cell);
+    for (int i = 0; i < POOL; i++) {
+        Made *s = &p.slot[i];
+        if (s->cell >= first && s->cell < end) continue;
+        s->cell = -1;
+        lv_obj_set_hidden(s->tile, true);
+    }
+}
+
+static void scrolled(lv_event_t *e)
+{
+    (void)e;
+    p.y = lv_obj_get_scroll_y(p.column);
+    show_window();
+}
+
+// The count in the bar, and Done once there is something to be done with.
+static void show_count(void)
+{
+    char count[24];
+    if (p.full) snprintf(count, sizeof count, "%d is the limit", BUTTONS_MAX);
+    else if (p.count) snprintf(count, sizeof count, "%d chosen", p.count);
+    else snprintf(count, sizeof count, "Tick buttons");
+    set_title(count, 168);
+    lv_obj_set_hidden(p.done, !p.count);
+    lv_obj_set_state(p.done, LV_STATE_CHECKED, p.cursor == ON_DONE);
+}
+
+// Every remote's name, and where its buttons go under it.
 static void tick_list(void)
 {
     const Library *lib = screen_library();
@@ -172,11 +260,46 @@ static void tick_list(void)
         lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_height(name, lv_font_get_line_height(&kui_font_button));
         lv_obj_set_pos(name, 4, y);
-        y = button_tiles(i, y + HEADING, &rows) + 4;
+        y += HEADING;
+        uint8_t at[BUTTONS_MAX];
+        int n = buttons_of(lib->items[i], at);
+        for (int j = 0; j < n; j++) {
+            int cell = p.cells++;
+            p.cell[cell] = (Choice){(uint8_t)i, at[j]};
+            p.row[cell] = (uint16_t)(rows + j / 2);
+            p.top[cell] = y + j / 2 * ROW;
+        }
+        rows += (n + 1) / 2;
+        y += (n + 1) / 2 * ROW + 4;
     }
+    box(p.column, 0, y - 1, 1, 1);   // so that the list scrolls as far as if every tile were there
+    for (int i = 0; i < POOL; i++) {
+        Made *s = &p.slot[i];
+        s->tile = tile(i, LOOK_KEY, 0, 0, TILE_W, TILE_H);
+        s->cell = -1;
+        s->name = text(s->tile, "", &kui_font_button, TILE_W - MARK - 10 - 16);
+        lv_label_set_long_mode(s->name, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_align(s->name, LV_ALIGN_CENTER, (MARK + 10) / 2, 0);
+        s->mark = box(s->tile, 10, (TILE_H - MARK) / 2, MARK, MARK);
+        fill(s->mark, skin->bg, LV_RADIUS_CIRCLE);
+        s->number = text(s->mark, "", &kui_font_button, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_color(s->number, lv_color_hex(skin->bg), 0);
+        lv_obj_center(s->number);
+        lv_obj_set_hidden(s->tile, true);
+    }
+    lv_obj_add_event_cb(p.column, scrolled, LV_EVENT_SCROLL, NULL);
 }
 
-// Shows the cursor's tile, and the heading over it when it is in the first row under one.
+// Scrolls no further than it takes to show the cell, and the name over it when it is in the first row.
+static void scroll_to(int cell)
+{
+    int y = lv_obj_get_scroll_y(p.column), from = p.top[cell] - (under_name(cell) ? HEADING : 0);
+    if (from < y) y = from;
+    else if (p.top[cell] + TILE_H > y + SHOWN) y = p.top[cell] + TILE_H - SHOWN;
+    lv_obj_scroll_to_y(p.column, y, LV_ANIM_OFF);
+}
+
+// Shows the cursor's tile among a remote's buttons, or the remotes.
 static void follow(void)
 {
     if (!p.follow || p.cursor < 0) return;
@@ -184,42 +307,49 @@ static void follow(void)
     for (uint32_t i = 0; i < lv_obj_get_child_count(p.column); i++) {
         lv_obj_t *o = lv_obj_get_child(p.column, (int32_t)i);
         if (!lv_obj_is_clickable(o) || ++seen != p.cursor) continue;
-        // the heading is just before the first two
-        for (int back = 1; back <= 2 && back <= (int)i; back++) {
-            lv_obj_t *before = lv_obj_get_child(p.column, (int32_t)i - back);
-            if (lv_obj_is_clickable(before)) continue;
-            lv_obj_scroll_to_view(before, LV_ANIM_OFF);
-            break;
-        }
         lv_obj_scroll_to_view(o, LV_ANIM_OFF);
         break;
     }
+}
+
+lv_obj_t *pick_show(int cell)
+{
+    if (cell < 0 || cell >= p.cells) return NULL;
+    if (p.many) {
+        scroll_to(cell);
+        show_window();
+        return p.slot[cell % POOL].tile;
+    }
+    int seen = -1;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(p.column); i++) {
+        lv_obj_t *o = lv_obj_get_child(p.column, (int32_t)i);
+        if (!lv_obj_is_clickable(o) || ++seen != cell) continue;
+        lv_obj_scroll_to_view(o, LV_ANIM_OFF);
+        return o;
+    }
+    return NULL;
 }
 
 void pick_build(void)
 {
     screen_arrow(PICK_BACK);
     if (p.many) {
-        char count[24];
-        if (p.full) snprintf(count, sizeof count, "%d is the limit", BUTTONS_MAX);
-        else if (p.count) snprintf(count, sizeof count, "%d chosen", p.count);
-        else snprintf(count, sizeof count, "Tick buttons");
-        title(count, 168);
-        if (p.count) {
-            lv_obj_t *done = screen_pill(PICK_FINISH, "Done", true);
-            lv_obj_set_state(done, LV_STATE_CHECKED, p.cursor == ON_DONE);
-        }
+        title("", 168);
+        p.done = screen_pill(PICK_FINISH, "Done", true);
     } else title(p.source < 0 ? "Copy from" : screen_library()->items[p.source]->name, 260);
 
     p.column = screen_list(COLUMN, 2 * TILE_W + GAP);
     p.cells = 0;
-    int rows = 0;
+    int y = p.y;   // the list of ticks notes where it is scrolled as it is built
     if (p.many) tick_list();
     else if (p.source < 0) remote_tiles();
-    else button_tiles(p.source, 0, &rows);
+    else button_tiles(p.source);
     lv_obj_update_layout(p.column);
-    lv_obj_scroll_to_y(p.column, p.y, LV_ANIM_OFF);
-    follow();
+    lv_obj_scroll_to_y(p.column, y, LV_ANIM_OFF);
+    if (p.many) {
+        show_window();
+        show_count();
+    } else follow();
     p.follow = false;
 }
 
@@ -266,12 +396,15 @@ static Pick choose(int what)
         p.count--;
         memmove(&p.chosen[at], &p.chosen[at + 1], (size_t)(p.count - at) * sizeof p.chosen[0]);
     } else if (!p.full) p.chosen[p.count++] = c;
-    return again();
+    show_window();
+    show_count();
+    return PICK_GOES_ON;
 }
 
 Pick pick_tap(int what)
 {
     if (p.column) p.y = lv_obj_get_scroll_y(p.column);
+    if (p.many && what >= 0) what = what < POOL ? p.slot[what].cell : -1;   // a tile of the pool: what it shows
     return choose(what);
 }
 
@@ -304,6 +437,12 @@ Pick pick_key(Key key)
     }
     if (next == at) return PICK_GOES_ON;
     p.cursor = next;
+    if (p.many) {
+        if (next >= 0) scroll_to(next);
+        show_window();
+        show_count();
+        return PICK_GOES_ON;
+    }
     p.follow = true;
     return again();
 }

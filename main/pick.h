@@ -4,6 +4,7 @@
 #pragma once
 
 #include "app.h"
+#include "lvgl.h"
 
 #include <stdbool.h>
 
@@ -17,6 +18,7 @@ void pick_start(const Remote *except, bool many);
 void pick_build(void);
 Pick pick_tap(int what);
 Pick pick_key(Key key);
+lv_obj_t *pick_show(int cell);   // scrolls to the cell-th tile of the list shown, and returns it
 // After PICK_DONE, until the next pick_start: what was chosen, in the order it was.
 int pick_count(void);
 const Remote *pick_chosen(int i, int *at);   // and *at, which of that remote's buttons
