@@ -22,21 +22,33 @@ typedef struct {
 } App;
 
 static App app;
+static bool turned;
 static QEvtPtr events[2 * KQP_AO_QUEUE_LEN];
 static StackType_t stack[KQP_AO_STACK_BYTES / sizeof(StackType_t)];
+
+// Held sideways, the infrared edge at the top. CONFIG_KSCREEN_ROTATE_PAD turns the pad with it. The app
+// is laid out for that, so it does not start until the screen has turned.
+static void turn(App *me)
+{
+    if (kscreen_set_rotation(&me->screen, LV_DISPLAY_ROTATION_270) != KODE_OK) {
+        KLOG_E(TAG, "cannot turn the screen");
+        return;
+    }
+    turned = true;
+    ui_start();
+}
 
 static QState running(App *me, const QEvt *e)
 {
     switch (e->sig) {
     case Q_ENTRY_SIG:
-        // Held sideways, the infrared edge at the top. CONFIG_KSCREEN_ROTATE_PAD turns the pad with it.
-        if (kscreen_set_rotation(&me->screen, LV_DISPLAY_ROTATION_270) != KODE_OK)
-            KLOG_E(TAG, "cannot turn the screen");
-        ui_start();
+        lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
+        turn(me);
         QTimeEvt_armX(&me->tick, KQP_TICKS_PER_MS(20), 0);
         break;
     case TICK:
-        ui_tick();
+        if (turned) ui_tick();
+        else turn(me);
         QTimeEvt_armX(&me->tick, KQP_TICKS_PER_MS(20), 0);
         break;
     case RENDER: kscreen_tick(&me->screen); break;
@@ -51,7 +63,7 @@ static QState running(App *me, const QEvt *e)
             [KODE_SYS_BUTTON_TOP] = K_ACTION, [KODE_SYS_BUTTON_BOT] = K_BACK,
         };
         const ButtonEvt *button = (const ButtonEvt *)e;
-        if ((unsigned)button->id < Q_DIM(keys)) ui_key(keys[button->id], button->pressed);
+        if (turned && (unsigned)button->id < Q_DIM(keys)) ui_key(keys[button->id], button->pressed);
         break;
     }
     default: return Q_SUPER(&QHsm_top);

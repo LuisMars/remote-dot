@@ -16,7 +16,17 @@ static Job last;
 static int jobs, listen_cancels, feels[FEEL_IDLE + 1];
 static const char *dir;
 
-void submit(Job job) { last = job; jobs++; }
+static Remote *half_restored;
+
+void submit(Job job)
+{
+    last = job;
+    jobs++;
+    if (job.kind == JOB_RESTORE && half_restored) {
+        job.library->items[0] = half_restored;
+        job.library->count = 1;
+    }
+}
 void cancel_listen(void) { listen_cancels++; }
 void feel(Feel what) { feels[what]++; }
 
@@ -188,6 +198,15 @@ static int check_label(const char *screen, int i)
     lv_point_t size;
     lv_text_get_size(&size, text, font, letter, line, width, LV_TEXT_FLAG_NONE);
     bool dots = lv_label_get_long_mode(o) == LV_LABEL_LONG_MODE_DOTS;
+    // a shortened name still shows whole lines, inside whatever holds it
+    if (dots) {
+        lv_area_t box, parent;
+        lv_obj_get_coords(o, &box);
+        lv_obj_get_coords(lv_obj_get_parent(o), &parent);
+        CHECK(height >= lv_font_get_line_height(font) && height % lv_font_get_line_height(font) == 0 &&
+              box.x1 >= parent.x1 && box.x2 <= parent.x2 && box.y1 >= parent.y1 &&
+              (objects[i].scrolls || box.y2 <= parent.y2), "'%s' is clipped", text);
+    }
     CHECK(lv_font_get_line_height(font) >= 24, "'%s' is smaller than 24 px", text);
     if (!dots) {
         CHECK(size.x <= width && size.y <= height, "'%s' is clipped: %dx%d in %dx%d", text, (int)size.x,
@@ -215,6 +234,31 @@ static int check_label(const char *screen, int i)
     return bad;
 }
 
+static bool in_button(lv_obj_t *o)
+{
+    for (; o != lv_screen_active(); o = lv_obj_get_parent(o))
+        if (lv_obj_is_clickable(o)) return true;
+    return false;
+}
+
+// Titles, notices and messages keep their distance from the buttons in the top bar.
+#define BAR_CHECK 88
+static int check_bar(const char *screen, int i)
+{
+    int bad = 0;
+    const lv_area_t *p = &objects[i].seen;
+    lv_obj_t *o = objects[i].obj;
+    if (objects[i].scrolls || p->y1 >= BAR_CHECK || in_button(o) ||
+        !(lv_obj_check_type(o, &lv_label_class) || opaque(o))) return 0;
+    for (int j = 1; j < object_count; j++) {
+        if (!lv_obj_is_clickable(objects[j].obj)) continue;
+        const lv_area_t *q = &objects[j].seen;
+        CHECK(q->x1 - p->x2 - 1 >= 8 || p->x1 - q->x2 - 1 >= 8 || q->y1 - p->y2 - 1 >= 8 || p->y1 - q->y2 - 1 >= 8,
+              "something at %d,%d crowds the button at %d,%d", (int)p->x1, (int)p->y1, (int)q->x1, (int)q->y1);
+    }
+    return bad;
+}
+
 static void usable(const char *screen)
 {
     int bad = 0;
@@ -226,6 +270,7 @@ static void usable(const char *screen)
         lv_area_t a;
         lv_obj_get_coords(o, &a);
         if (lv_obj_check_type(o, &lv_label_class)) bad += check_label(screen, i);
+        bad += check_bar(screen, i);
         if (lv_obj_check_type(o, &lv_image_class)) {
             double ratio = contrast(lv_obj_get_style_image_recolor(o, LV_PART_MAIN), behind(i));
             CHECK(ratio >= 3, "an icon at %d,%d has contrast %.2f", (int)a.x1, (int)a.y1, ratio);
@@ -257,7 +302,7 @@ static void usable(const char *screen)
         double fill = opaque(o) ? contrast(lv_obj_get_style_bg_color(o, LV_PART_MAIN), back) : 1;
         double rim = border ? contrast(lv_obj_get_style_border_color(o, LV_PART_MAIN), back) : 1;
         // a key set into a pad is told apart by its own ring
-        CHECK(fill >= 2.95 || rim >= 2.95, "button edge at %d,%d has contrast %.2f", (int)a.x1, (int)a.y1,
+        CHECK(fill >= 3 || rim >= 3, "button edge at %d,%d has contrast %.2f", (int)a.x1, (int)a.y1,
               fill > rim ? fill : rim);
     }
     assert(!bad);
@@ -757,6 +802,13 @@ static void test_grid(void)
     tap_text("More");
     assert(jobs == 2 && !says("Netflix"));
 
+    // with nothing but named buttons there is no other page to go to
+    Remote *named = make(TV, "Named", "x:1 x:2");
+    boot(FINE, 1, &named);
+    tap_text("Named");
+    assert(says("1") && !says("More"));
+    shot("grid_named_only");
+
     Remote *other = make(OTHER, "Projector", "x:Power x:Source x:Screen_up x:Screen_down x:Menu");
     boot(FINE, 1, &other);
     tap_text("Projector");
@@ -837,18 +889,187 @@ static void test_home(void)
     assert(says("Beta") && !says("Alpha") && !jobs);
     go_home();
     assert(jobs == 1 && last.kind == JOB_SYNC && last.library);
-    tap_text("Alpha");
+    answer(true);
+}
+
+// Home asks for a sync; a remote is opened while it is still out.
+static void open_during_sync(const char *name)
+{
+    if (!says("Add")) go_home();
+    assert(last.kind == JOB_SYNC);
+    tap_text(name);
     jobs = 0;
-    tap_slot(pair[0], 0, "power");
-    assert(!jobs);   // the sync is still out
-    Spot waiting = spot(pair[0], 0, "mute");
-    touch(waiting.x, waiting.y, true);
-    assert(!lv_obj_has_state(waiting.obj, LV_STATE_PRESSED));
-    touch(waiting.x, waiting.y, false);
+    memset(feels, 0, sizeof feels);
+}
+
+static void test_sync_input(void)
+{
+    Remote *pair[] = {make(TV, "Alpha", NULL), make(TV, "Beta", NULL)};
+    Remote *r = pair[0];
+    boot(FINE, 2, pair);
+    tap_text("Alpha");
+
+    // a tap lights and ticks at once, and is sent when the sync answers
+    open_during_sync("Alpha");
+    Spot s = spot(r, 0, "power");
+    tap(s.x, s.y);
+    assert(!jobs && feels[FEEL_PRESS] == 1 && lv_obj_has_state(s.obj, LV_STATE_PRESSED));
+    tap_slot(r, 0, "mute");   // only one waits
+    run(200);
+    answer(true);
+    assert(jobs == 1 && last.kind == JOB_SEND && last.signal == &remote_button(r, "power")->signal[0]);
+    assert(feels[FEEL_PRESS] == 1 && !lv_obj_has_state(s.obj, LV_STATE_PRESSED));
+    answer(true);
+    assert(jobs == 1);
+
+    // one that has waited a second is dropped
+    open_during_sync("Alpha");
+    s = spot(r, 0, "power");
+    tap(s.x, s.y);
+    run(1100);
+    answer(true);
+    assert(!jobs && !lv_obj_has_state(s.obj, LV_STATE_PRESSED));
+
+    // a finger still down carries on holding
+    open_during_sync("Alpha");
+    s = spot(r, 0, "vol_up");
+    touch(s.x, s.y, true);
+    run(200);
+    assert(!jobs && feels[FEEL_PRESS] == 1);
+    answer(true);
+    assert(jobs == 1);
+    answer(true);
+    assert(jobs == 2 && feels[FEEL_PRESS] == 1);
+    touch(s.x, s.y, false);
+    answer(true);
+    assert(jobs == 2);
+
+    // so does a key, and a tapped one is sent once
+    for (int held = 0; held < 2; held++) {
+        open_during_sync("Alpha");
+        ui_key(K_UP, true);
+        assert(!jobs && feels[FEEL_PRESS] == 1);
+        run(200);
+        if (!held) ui_key(K_UP, false);
+        answer(true);
+        assert(jobs == 1 && last.kind == JOB_SEND);
+        answer(true);
+        assert(jobs == 1 + held);
+        ui_key(K_UP, false);
+        if (held) answer(true);
+    }
+
+    // leaving the remote forgets the press
+    open_during_sync("Alpha");
+    tap_slot(r, 0, "power");
     go_home();
     answer(true);
     assert(jobs == 1 && last.kind == JOB_SYNC);
+
+    // a swipe from a button works too
+    open_during_sync("Alpha");
+    s = spot(r, 0, "vol_up");
+    touch(s.x, s.y, true);
+    touch(s.x + 40, s.y, true);
+    touch(s.x + 90, s.y, true);
+    touch(s.x + 90, s.y, false);
+    assert(says("Beta") && !jobs);
     answer(true);
+}
+
+// Only one of the finger and the keys can have a hold.
+static void test_one_owner(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    const Signal *up = &remote_button(r, "up")->signal[0], *vol = &remote_button(r, "vol_up")->signal[0];
+
+    // a key press takes over from a finger that has only just landed
+    jobs = 0;
+    memset(feels, 0, sizeof feels);
+    Spot s = spot(r, 0, "vol_up");
+    touch(s.x, s.y, true);
+    run(40);
+    ui_key(K_UP, true);
+    answer(true);
+    run(300);
+    assert(jobs == 2 && last.signal == up && feels[FEEL_PRESS] == 1);
+    ui_key(K_UP, false);
+    answer(true);
+    run(300);
+    assert(jobs == 2);
+    touch(s.x, s.y, false);
+    assert(jobs == 2);
+
+    // even a short one, with the finger still resting there
+    jobs = 0;
+    touch(s.x, s.y, true);
+    ui_key(K_UP, true);
+    ui_key(K_UP, false);
+    answer(true);
+    run(400);
+    touch(s.x, s.y, false);
+    assert(jobs == 1 && last.signal == up);
+
+    // a finger that holds keeps it
+    jobs = 0;
+    memset(feels, 0, sizeof feels);
+    touch(s.x, s.y, true);
+    run(200);
+    ui_key(K_UP, true);
+    ui_key(K_UP, false);
+    answer(true);
+    assert(jobs == 2 && last.signal == vol && feels[FEEL_PRESS] == 1);
+    touch(s.x, s.y, false);
+    answer(true);
+
+    // a second key during a hold does nothing, pressed or released
+    jobs = 0;
+    ui_key(K_UP, true);
+    run(200);
+    ui_key(K_DOWN, true);
+    answer(true);
+    ui_key(K_DOWN, false);
+    answer(true);
+    assert(jobs == 3 && last.signal == up);
+    ui_key(K_UP, false);
+    answer(true);
+    assert(jobs == 3);
+
+    // a key that is not held leaves no button lit behind it
+    Remote *fan = make(FAN, "Fan", NULL);
+    boot(FINE, 1, &fan);
+    tap_text("Fan");
+    Spot power = spot(fan, 0, "power");
+    ui_key(K_ACTION, true);
+    answer(true);
+    ui_key(K_LEFT, true);
+    ui_key(K_LEFT, false);
+    ui_key(K_ACTION, false);
+    assert(!lv_obj_has_state(power.obj, LV_STATE_PRESSED));
+    answer(true);
+}
+
+// What the load said about damaged files stays, and a restore is not read while it runs.
+static void test_storage_notices(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot((StoreResult){.ok = true, .damaged = 1}, 1, &r);
+    tap_text("TV");
+    go_home();
+    answer(true);   // a sync counts no damaged files
+    assert(says("could not be read"));
+
+    boot((StoreResult){.ok = true, .can_restore = true}, 0, NULL);
+    half_restored = make(TV, "Half", NULL);
+    tap_text("Restore from SD");
+    half_restored = NULL;
+    run(100);
+    assert(!says("Half") && says("Restoring"));
+    shot("home_restoring");
+    answer(true);
+    assert(says("Half"));
 }
 
 static void test_scroll_and_touch_grid(void)
@@ -899,6 +1120,9 @@ int main(int argc, char **argv)
     test_slots();
     test_keys();
     test_hold();
+    test_one_owner();
+    test_sync_input();
+    test_storage_notices();
     test_two_signals();
     test_slide_and_swipe();
     test_busy_and_failure();

@@ -13,6 +13,7 @@
 #define EDGE_X      490  // thumbs on the D-pad brush the glass from here on
 #define MESSAGE_MS  2500
 #define FLASH_MS    150
+#define WAIT_MS     1000   // a press that waited longer for a sync is forgotten
 #define ITEMS       (BUTTONS_MAX + 4)
 
 typedef enum { LOOK_KEY, LOOK_SOLID, LOOK_CLEAR, LOOK_BLUE, LOOK_RED, LOOK_ACTION } Look;
@@ -42,7 +43,13 @@ static struct {
         Key key;   // K_NONE: held by the finger
         uint32_t at;
     } send;
-    Key lit_key;
+    struct {   // a press made while a sync runs, to be sent when it answers
+        bool on, held;
+        Item item;
+        Key key;
+        uint32_t at, since;   // when it was accepted, and when the finger or key went down
+    } waiting;
+    Key lit_key;   // lit: a button lit for a key, or for a press that waits
     lv_obj_t *lit;
 } ui;
 
@@ -75,7 +82,6 @@ static void send_now(void)
 // One press: the same signal for as long as it is held.
 static void send_press(const Item *item, Key key, bool held, uint32_t at)
 {
-    feel(FEEL_PRESS);
     ui.send.signal = button_next(&current()->buttons[item->arg]);
     ui.send.held = held && item->repeats;
     ui.send.sent = false;
@@ -87,7 +93,22 @@ static void send_press(const Item *item, Key key, bool held, uint32_t at)
 // Input is dropped while this is true: nothing may fire late, or change what a job reads.
 static bool blocked(void)
 {
-    return ui.send.held || ui.busy == JOB_SEND || ui.busy == JOB_LOAD || ui.busy == JOB_RESTORE;
+    return ui.send.held || (ui.waiting.on && ui.waiting.held) || ui.busy == JOB_SEND || ui.busy == JOB_LOAD ||
+           ui.busy == JOB_RESTORE;
+}
+
+static void unlight(void)
+{
+    if (ui.lit) lv_obj_set_state(ui.lit, LV_STATE_PRESSED, false);
+    ui.lit = NULL;
+}
+
+static void light(lv_obj_t *o, Key key)
+{
+    unlight();
+    ui.lit = o;
+    ui.lit_key = key;
+    if (o) lv_obj_set_state(o, LV_STATE_PRESSED, true);
 }
 
 // ---- widgets ----
@@ -204,9 +225,11 @@ static lv_obj_t *list(int y, int width)
 }
 
 // The named buttons: the D-pad moves the selection, blue sends it.
+static int page_count(const Remote *r);
+
 static void grid_page(const Remote *r)
 {
-    bool more = r->kind != OTHER;   // beside the grid, where Home has Add
+    bool more = page_count(r) > 1;   // beside the grid, where Home has Add
     int width = more ? 161 : 211;
     lv_obj_t *column = list(96, 2 * width + 24);   // below the arrow, however far it scrolls
     int shown = 0;
@@ -251,9 +274,9 @@ static void remote_screen(void)
     lv_point_t size;
     lv_text_get_size(&size, r->name, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     bool wide = size.x > 188;   // too long to sit in the middle, clear of the arrow
-    name_text(lv_screen_active(), r->name, &kui_font_name, wide ? 270 : 188, 1, &ui.title);
+    name_text(lv_screen_active(), r->name, &kui_font_name, wide ? 265 : 188, 1, &ui.title);
     lv_obj_set_style_text_color(ui.title, lv_color_hex(TEXT), 0);
-    lv_obj_align(ui.title, LV_ALIGN_TOP_MID, wide ? 36 : 0, ARROW_Y - lv_font_get_line_height(&kui_font_name) / 2);
+    lv_obj_set_pos(ui.title, wide ? 157 : (SCREEN_W - 188) / 2, ARROW_Y - lv_font_get_line_height(&kui_font_name) / 2);
 
     if (!r->count) {
         words("No buttons yet", &kui_font_title, TEXT, 251, 128, 340);
@@ -305,7 +328,7 @@ static void home_screen(void)
         lv_obj_align(text(add, "Add remote", &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 88, 0);
         if (restore)
             put_word(button(lv_screen_active(), DO_RESTORE, 0, LOOK_KEY, 101, 214, 300, 92),
-                     ui.busy == JOB_RESTORE ? "Restoring..." : "Restore from SD", &kui_font_button);
+                     "Restore from SD", &kui_font_button);
         words("Have your remote ready.\nAim it at the Dot's top edge.", &kui_font_button, MUTED, 251,
               restore ? 350 : 315, restore ? 360 : 380);
         return;
@@ -332,9 +355,9 @@ static void home_screen(void)
 static void show_message(void)
 {
     if (ui.message || !ui.message_until || ui.home) return;
-    ui.message = box(lv_screen_active(), 137, 8, 228, 76);
+    ui.message = box(lv_screen_active(), 160, 8, 236, 76);   // clear of the arrow
     fill(ui.message, YELLOW, 30);
-    lv_obj_t *o = text(ui.message, "Could not send\nTry again", &kui_font_button, 220);
+    lv_obj_t *o = text(ui.message, "Could not send\nTry again", &kui_font_button, 228);
     lv_obj_set_style_text_color(o, lv_color_hex(INK), 0);
     lv_obj_center(o);
     lv_obj_set_hidden(ui.title, true);
@@ -352,7 +375,9 @@ static void build(void)
     lv_obj_clean(screen);
     ui.count = 0;
     ui.title = ui.message = ui.lit = NULL;
-    if (!ui.loaded) words("Opening remotes...", &kui_font_name, MUTED, 251, 205, 340);
+    ui.waiting.on = false;   // its button is gone, so the press is too
+    if (ui.busy == JOB_RESTORE) words("Restoring from SD...", &kui_font_name, MUTED, 251, 205, 340);
+    else if (!ui.loaded) words("Opening remotes...", &kui_font_name, MUTED, 251, 205, 340);
     else if (ui.home) home_screen();
     else remote_screen();
     show_message();
@@ -379,10 +404,34 @@ static void open_remote(int index)
     ui.message_until = 0;
 }
 
+// A send, now or as soon as the sync is over.
+static void press_send(const Item *item, Key key, bool held, uint32_t at)
+{
+    bool waits = ui.busy == JOB_SYNC;
+    if ((ui.busy >= 0 && !waits) || (waits && ui.waiting.on)) return;
+    // a key takes over from a finger, which then does nothing until it lifts
+    if (key != K_NONE && ui.touch.down) {
+        ui.touch.dead = true;
+        if (ui.touch.obj) lv_obj_set_state(ui.touch.obj, LV_STATE_PRESSED, false);
+    }
+    feel(FEEL_PRESS);
+    if (key != K_NONE || waits) light(item->obj, key);
+    if (!waits) {
+        send_press(item, key, held, at);
+        return;
+    }
+    ui.waiting.on = true;
+    ui.waiting.held = held && item->repeats;
+    ui.waiting.item = *item;
+    ui.waiting.key = key;
+    ui.waiting.at = lv_tick_get();
+    ui.waiting.since = at;
+}
+
 static void act(const Item *item, Key key, bool held, uint32_t at)
 {
     if (item->action == DO_SEND) {
-        if (ui.busy < 0) send_press(item, key, held, at);
+        press_send(item, key, held, at);
         return;
     }
     if (item->action == DO_RESTORE && ui.busy >= 0) return;
@@ -409,6 +458,10 @@ static void leave(void)
     ui.touch.left = true;
     if (ui.touch.obj) lv_obj_set_state(ui.touch.obj, LV_STATE_PRESSED, false);
     if (ui.send.key == K_NONE) ui.send.held = false;
+    if (ui.waiting.on && ui.waiting.held && ui.waiting.key == K_NONE) {
+        ui.waiting.on = false;
+        unlight();
+    }
 }
 
 static bool inside(const lv_obj_t *o, lv_point_t p)
@@ -429,15 +482,16 @@ static void touched(lv_event_t *e)
     if (code == LV_EVENT_PRESSED) {
         int item = (int)(intptr_t)lv_event_get_user_data(e);
         ui.touch.down = true;
-        // nor does a button light up if its signal could not go out
-        ui.touch.dead = p.x >= EDGE_X || blocked() || (item >= 0 && ui.busy >= 0 && ui.items[item].action == DO_SEND);
+        ui.touch.dead = p.x >= EDGE_X || blocked();
         ui.touch.left = ui.touch.swiped = ui.touch.used = false;
         ui.touch.x = p.x;
         ui.touch.y = p.y;
         ui.touch.at = lv_tick_get();
         ui.touch.item = item;
         ui.touch.obj = item >= 0 ? o : NULL;
-        if (ui.touch.dead) lv_obj_set_state(o, LV_STATE_PRESSED, false);
+        // nor does a button light up if its signal could not go out
+        bool full = item >= 0 && ui.waiting.on && ui.items[item].action == DO_SEND && o != ui.lit;
+        if (ui.touch.dead || full) lv_obj_set_state(o, LV_STATE_PRESSED, false);
         return;
     }
     if (!ui.touch.down) return;
@@ -459,6 +513,7 @@ static void touched(lv_event_t *e)
 
     ui.touch.down = false;
     if (ui.send.key == K_NONE) ui.send.held = false;
+    if (ui.waiting.key == K_NONE) ui.waiting.held = false;
     if (ui.touch.swiped) {
         int n = ui.library.count;
         if (n > 1 && !blocked()) {
@@ -531,16 +586,11 @@ static void remote_key(Key key)
         if (key == K_BACK) feel(FEEL_PRESS), open_home();
         return;
     }
-    if (ui.busy >= 0) return;
     Item item = {.action = DO_SEND, .arg = find_button(r, id)};
     for (int i = 0; i < LAYOUTS[r->kind].count; i++)
         if (is(LAYOUTS[r->kind].slots[i].id, id)) item.repeats = LAYOUTS[r->kind].slots[i].repeats;
     for (int i = 0; i < ui.count; i++)
-        if (ui.items[i].id && is(ui.items[i].id, id)) {
-            ui.lit = ui.items[i].obj;
-            ui.lit_key = key;
-            lv_obj_set_state(ui.lit, LV_STATE_PRESSED, true);
-        }
+        if (ui.items[i].id && is(ui.items[i].id, id)) item.obj = ui.items[i].obj;
     act(&item, key, true, lv_tick_get());
 }
 
@@ -549,10 +599,8 @@ void ui_key(Key key, bool pressed)
     if (key >= K_NONE) return;
     if (!pressed) {
         if (ui.send.key == key) ui.send.held = false;
-        if (ui.lit && ui.lit_key == key) {
-            lv_obj_set_state(ui.lit, LV_STATE_PRESSED, false);
-            ui.lit = NULL;
-        }
+        if (ui.waiting.key == key) ui.waiting.held = false;
+        if (ui.lit_key == key && !ui.waiting.on) unlight();
         return;
     }
     if (ui.dirty) build();
@@ -581,7 +629,7 @@ void ui_answer(const Answer *answer)
             ui.send.held = false;
             ui.touch.used = true;
             if (ui.touch.down && ui.touch.obj) lv_obj_set_state(ui.touch.obj, LV_STATE_PRESSED, false);
-            if (ui.lit) lv_obj_set_state(ui.lit, LV_STATE_PRESSED, false);
+            unlight();
             feel(FEEL_FAILED);
             ui.message_until = ui.idle_at = deadline(MESSAGE_MS);
             show_message();
@@ -591,29 +639,37 @@ void ui_answer(const Answer *answer)
         ui.store = answer->store;
     } else if (answer->kind == JOB_SYNC || answer->kind == JOB_RESTORE) {
         // a rebuild would drop a touch, so only for something new to show
-        bool changed = answer->kind == JOB_RESTORE || answer->store.damaged != ui.store.damaged ||
-                       answer->store.backup_failed != ui.store.backup_failed ||
-                       answer->store.can_restore != ui.store.can_restore;
-        ui.restore_failed = answer->kind == JOB_RESTORE && !answer->store.ok;
-        bool ok = ui.store.ok;
-        ui.store = answer->store;
-        ui.store.ok = ok || answer->store.ok;
+        StoreResult store = answer->store;
+        if (answer->kind == JOB_SYNC) store.damaged = ui.store.damaged;   // only a load or a restore counts them
+        bool changed = answer->kind == JOB_RESTORE || store.damaged != ui.store.damaged ||
+                       store.backup_failed != ui.store.backup_failed || store.can_restore != ui.store.can_restore;
+        ui.restore_failed = answer->kind == JOB_RESTORE && !store.ok;
+        store.ok |= ui.store.ok;
+        ui.store = store;
         if (changed && ui.home) ui.dirty = true;
+    }
+    if (ui.waiting.on && answer->kind == JOB_SYNC) {
+        ui.waiting.on = false;
+        if (!ui.waiting.held) unlight();
+        if (!ui.dirty && !ui.home && (ui.waiting.held || lv_tick_elaps(ui.waiting.at) < WAIT_MS))
+            send_press(&ui.waiting.item, ui.waiting.key, ui.waiting.held, ui.waiting.since);
     }
     if (ui.home) sync();
 }
 
 void ui_tick(void)
 {
+    // LVGL lets go of a tapped button's look; keep it while its press waits
+    if (ui.waiting.on && ui.lit) lv_obj_set_state(ui.lit, LV_STATE_PRESSED, true);
     if (ui.send.held && ui.send.again && lv_tick_elaps(ui.send.at) >= HOLD_MS) send_now();
     else if (ui.touch.down && !ui.touch.dead && !ui.touch.left && !ui.touch.used && ui.touch.item >= 0 &&
-             ui.busy < 0 && lv_tick_elaps(ui.touch.at) >= HOLD_MS && ui.items[ui.touch.item].repeats) {
+             !blocked() && !ui.waiting.on && lv_tick_elaps(ui.touch.at) >= HOLD_MS && ui.items[ui.touch.item].repeats) {
         lv_point_t p = {ui.touch.x, ui.touch.y};
         for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
             if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) lv_indev_get_point(i, &p);
         if (abs(p.x - ui.touch.x) < STILL_PX && abs(p.y - ui.touch.y) < STILL_PX) {
             ui.touch.used = true;
-            send_press(&ui.items[ui.touch.item], K_NONE, true, ui.touch.at);
+            act(&ui.items[ui.touch.item], K_NONE, true, ui.touch.at);
         }
     }
     if (passed(ui.message_until)) {
