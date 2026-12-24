@@ -38,6 +38,9 @@ static void test_signals(void)
     assert(signal_match(&(Signal){1,{2000}}, &(Signal){1,{2500}}));
     assert(signal_match(&(Signal){1,{2500}}, &(Signal){1,{2000}}));
     assert(!signal_match(&(Signal){1,{2000}}, &(Signal){1,{2700}}));
+    // below 600 us the 150 us floor applies
+    assert(signal_match(&(Signal){1,{300}}, &(Signal){1,{450}}));
+    assert(!signal_match(&(Signal){1,{300}}, &(Signal){1,{451}}));
     // trailing space dropped
     assert(signal_set(&s, (uint16_t[]){560,560,560,40000}, 4) && s.n == 3);
     assert(signal_length_us(&s) == 1680);
@@ -86,6 +89,18 @@ static void test_learning(void)
     assert(feed(CUT, 0) == LEARN_AGAIN && feed(A, 1000) == LEARN_THIRD);
     assert(feed(A, 2000) == LEARN_SAVED && l.count == 1 && signal_match(&l.heard[0], &A));
 
+    // the limit is 10% of the matching signal: 11000 us here, so 1100 us
+    Signal BASE = {11, {1000,1000,1000,1000,1000,1000,1000,1000,1000,1000,1000}};
+    Signal UNDER = BASE, OVER = BASE;
+    UNDER.us[0] = 2099;
+    OVER.us[0] = 2101;
+    learner_start(&l, false);
+    assert(feed(BASE, 0) == LEARN_AGAIN && feed(UNDER, 1000) == LEARN_THIRD);
+    assert(feed(BASE, 2000) == LEARN_SAVED && l.count == 2);
+    learner_start(&l, false);
+    assert(feed(BASE, 0) == LEARN_AGAIN && feed(OVER, 1000) == LEARN_THIRD);
+    assert(feed(BASE, 2000) == LEARN_SAVED && l.count == 1);
+
     // nothing matches: unclear, and the next press starts over
     learner_start(&l, false);
     assert(feed(A, 0) == LEARN_AGAIN && feed(B, 1000) == LEARN_THIRD && feed(C, 2000) == LEARN_UNCLEAR);
@@ -109,6 +124,8 @@ static void test_learning(void)
     assert(feed(A, 3000) == LEARN_AGAIN);
     learner_start(&l, true);
     assert(feed(A, 0) == LEARN_SAVED && l.count == 1);
+    learner_start(&l, false);
+    assert(learner_feed(&l, FULL, 511, 0) == LEARN_AGAIN && l.heard[0].n == 511);
 
     // an ignored short frame still restarts the quiet time
     learner_start(&l, false);
@@ -122,6 +139,9 @@ static void test_learning(void)
     assert(feed(A, UINT32_MAX - 50) == LEARN_AGAIN);
     assert(feed(A, 100) == LEARN_AGAIN);
     assert(feed(A, 400) == LEARN_SAVED);
+    learner_start(&l, false);
+    assert(feed(A, UINT32_MAX - 100) == LEARN_AGAIN);
+    assert(feed(A, UINT32_MAX - 50) == LEARN_AGAIN);
 }
 
 int main(void)
