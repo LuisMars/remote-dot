@@ -2,7 +2,7 @@
 
 Turn a Kode Dot into the remote for your TV, soundbar, fan and lights. Hold it sideways, teach it each button from your old remote, and use it.
 
-**In development.** Teaching, sending, editing and saving work. TV buttons have been taught and replayed on a real Dot. Soundbars, fans, lights and air conditioners have not been tested yet.
+**In development.** Teaching, sending, editing and saving work. TV buttons have been taught and replayed on a real Dot.
 
 ## What it does
 
