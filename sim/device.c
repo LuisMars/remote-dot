@@ -162,6 +162,16 @@ static void read_touch(lv_indev_t *device, lv_indev_data_t *data)
     *data = sample;
 }
 
+// LVGL draws less, without a word, once its memory runs out: better to stop.
+static void memory_left(void)
+{
+    lv_mem_monitor_t m;
+    lv_mem_monitor(&m);
+    if (m.free_biggest_size >= 64 * 1024) return;
+    puts("LVGL is out of memory");
+    abort();
+}
+
 void device_size(int *w, int *h) { *w = SCREEN_W, *h = SCREEN_H; }
 
 void device_start(void)
@@ -208,6 +218,7 @@ const void *tick(int ms)
     }
     ui_tick();
     lv_timer_handler();
+    memory_left();
     rest_ms += (uint32_t)ms * rest_speed;
     saver_step(&saver, ui_working(), ui_teaching(), rest_ms);
     uint8_t now = asleep ? 0 : level;

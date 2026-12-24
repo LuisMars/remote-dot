@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "remote.h"
+#include "app.h"   // the canvas
 
 #include <assert.h>
 #include <stdarg.h>
@@ -47,9 +48,6 @@ const Layout LAYOUTS[KIND_COUNT] = {
 // The canvas is 502 x 410 with 114 px corners, the Dot held sideways. The 60 px bar is above TOP (8 px
 // above, clear of the arrow's target). Buttons stay EDGE inside the corner arcs, and four columns of
 // 88 px still fit across the glass at BOTTOM.
-#define SCREEN_W 502
-#define SCREEN_H 410
-#define CORNER   114
 #define TOP       68
 #define BOTTOM   396
 #define HEIGHT   (BOTTOM - TOP)

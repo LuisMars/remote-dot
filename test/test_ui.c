@@ -60,6 +60,16 @@ static void read_touch(lv_indev_t *device, lv_indev_data_t *data)
     *data = sample;
 }
 
+// LVGL draws less, without a word, once its memory runs out: better to stop.
+static void memory_left(void)
+{
+    lv_mem_monitor_t m;
+    lv_mem_monitor(&m);
+    if (m.free_biggest_size >= 64 * 1024) return;
+    puts("LVGL is out of memory");
+    abort();
+}
+
 static void run(uint32_t ms)
 {
     for (uint32_t t = 0; t < ms; t += 10) {
@@ -68,6 +78,7 @@ static void run(uint32_t ms)
         lv_timer_handler();
         lv_obj_update_layout(lv_screen_active());
     }
+    memory_left();
 }
 
 static void touch(int x, int y, bool pressed)
@@ -322,6 +333,7 @@ static int check_colour(const char *screen, lv_obj_t *o, const char *what, lv_co
 static void check(const char *screen)
 {
     int bad = 0;
+    memory_left();
     lv_obj_update_layout(lv_screen_active());
     object_count = 0;
     collect(lv_screen_active(), (lv_area_t){0, 0, SCREEN_W - 1, SCREEN_H - 1}, false);
