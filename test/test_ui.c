@@ -1792,6 +1792,52 @@ static void again_twice(Remote *r, int sends)
     }
 }
 
+// Ten seconds of nothing: the bar says where to aim and what may be wrong, in turn with the prompt.
+static void test_nothing_heard(void)
+{
+    Remote *amp = make(SOUNDBAR, "Soundbar", "vol_up");
+    for (int copy = 0; copy < 2; copy++) {
+        add("TV", copy, &amp);
+        const char *prompt = copy ? "Press\nVolume up" : "Press Volume up";
+        const char *aim = copy ? "Aim at the\ntop edge" : "Aim at the top edge";
+        run(9500);
+        assert(says(prompt) && !says("Aim at") && !says("infrared"));
+        run(1000);
+        assert(says(aim));
+        usable("teach_aim_edge");
+        run(2500);
+        assert(says("Nothing heard.\nIs it infrared?"));
+        shot(copy ? "teach_nothing_beside_copy" : "teach_nothing_heard");
+        run(2500);
+        assert(says(prompt));
+        run(2500);
+        assert(says(aim));
+        // any signal ends it, and the wait starts again
+        press(7, false);
+        assert(says("Press it again"));
+        run(8000);
+        assert(says("Press it again"));
+        run(2500);
+        assert(says(aim));
+        go_home();
+        cancelled();
+        if (!copy) amp = make(SOUNDBAR, "Soundbar", "vol_up");
+    }
+}
+
+// "3 times" that could not be saved is not left on.
+static void test_sends_not_saved(void)
+{
+    Remote *r = to_the_test();
+    tap_text("No");
+    sent();
+    tap_text("Yes");
+    saved(false);
+    assert(says("Could not save") && r->sends == 3);
+    go_home();
+    assert(r->sends == 1);
+}
+
 static void test_first_test(void)
 {
     // Yes
@@ -5672,6 +5718,8 @@ int main(int argc, char **argv)
     test_walk();
     test_done_early();
     test_first_test();
+    test_nothing_heard();
+    test_sends_not_saved();
     test_save_failed();
     test_names_and_limit();
     test_held_through_save();
