@@ -56,6 +56,7 @@ static struct {
     bool pending;            // the change waits for another job to end
     char value[LABEL_MAX + 2], old[LABEL_MAX + 2];   // a new name or id, and what it replaces
     Button removed;
+    char keys[K_NONE][LABEL_MAX + 2];   // and what the Dot's buttons sent
     int at, count;           // where removed was; how many remotes there were before a restore
     const char *result, *note;
     char said[64];
@@ -156,12 +157,16 @@ void edit_new_mix(Remote *r)
     e.mix = true;
 }
 
-// The place of the button e.id among the named ones.
+// The place of the button e.id among the named ones, a pair counting once.
 static int place_of(const Remote *r)
 {
-    int n = 0;
-    for (int i = 0; i < r->count && !is(r->buttons[i].id, e.id); i++) n += is_named(r->buttons[i].id);
-    return n;
+    int unit[BUTTONS_MAX], n = named_units(r, unit);
+    for (int u = 0; u < n; u++) {
+        bool up;
+        int other = button_pair(r, unit[u], &up);
+        if (is(r->buttons[unit[u]].id, e.id) || (other >= 0 && is(r->buttons[other].id, e.id))) return u;
+    }
+    return 0;
 }
 
 // What was ticked, in that order. There is no more than a remote holds, so every copy fits.
@@ -194,18 +199,17 @@ static void run(void)
         snprintf(e.old, sizeof e.old, "%s", r->name);
         snprintf(r->name, sizeof r->name, "%.*s", LABEL_MAX - 1, e.value);
         break;
-    case OP_RENAME_BUTTON: {
-        Button *b = remote_button(r, e.id);
-        snprintf(e.old, sizeof e.old, "%s", b->id);
-        snprintf(b->id, sizeof b->id, "%s", e.value);
+    case OP_RENAME_BUTTON:
+        snprintf(e.old, sizeof e.old, "%s", e.id);
+        remote_rename(r, e.id, e.value);
         snprintf(e.id, sizeof e.id, "%s", e.value);
         break;
-    }
     case OP_SENDS: r->sends = r->sends == 1 ? 3 : 1; break;
     case OP_FLIP: r->flip_mute = !r->flip_mute; break;
     case OP_DELETE_BUTTON:
         e.at = remote_index(e.remote, e.id);
         e.removed = r->buttons[e.at];
+        memcpy(e.keys, r->keys, sizeof e.keys);
         remote_remove(r, e.id);
         break;
     case OP_DELETE: job.kind = JOB_DELETE; break;
@@ -255,8 +259,7 @@ static void undo(void)
     Remote *r = e.remote;
     if (e.op == OP_RENAME) snprintf(r->name, sizeof r->name, "%.*s", LABEL_MAX - 1, e.old);
     else if (e.op == OP_RENAME_BUTTON) {
-        Button *b = remote_button(r, e.id);
-        snprintf(b->id, sizeof b->id, "%s", e.old);
+        remote_rename(r, e.id, e.old);
         snprintf(e.id, sizeof e.id, "%s", e.old);
     } else if (e.op == OP_SENDS) r->sends = r->sends == 1 ? 3 : 1;
     else if (e.op == OP_FLIP) r->flip_mute = !r->flip_mute;
@@ -270,6 +273,7 @@ static void undo(void)
         memmove(&r->buttons[e.at + 1], &r->buttons[e.at], (size_t)(r->count - e.at) * sizeof r->buttons[0]);
         r->buttons[e.at] = e.removed;
         r->count++;
+        memcpy(r->keys, e.keys, sizeof r->keys);
     }
 }
 
@@ -433,6 +437,15 @@ static void leave_offer(void)
     go(e.under);
 }
 
+// The named buttons' list, on the one just moved.
+static void show_moved(void)
+{
+    e.cell = 0;
+    for (int i = 0; i < e.remote->count && !is(e.remote->buttons[i].id, e.id); i++)
+        e.cell += is_named(e.remote->buttons[i].id);
+    go(NAMED);
+}
+
 // The list of buttons to delete from, or of named ones, if it still has any.
 static void list_or_menu(State list)
 {
@@ -452,8 +465,7 @@ void edit_answer(const Answer *a)
     } else if (e.op == OP_COPY) copied();
     else if (e.op == OP_MIX) mixed();
     else if (e.op == OP_MOVE) {
-        e.cell = e.place;
-        go(NAMED);
+        show_moved();
     } else if (e.op == OP_DELETE) forget(a->store.backup_kept);
     else if (e.op == OP_LINK) linked();
     else if (e.op == OP_RENAME_BUTTON) go(ONE);
@@ -583,10 +595,7 @@ static void move_to(int place)
 {
     e.place = place;
     if (place_of(e.remote) != place) change(OP_MOVE);
-    else {
-        e.cell = place;
-        go(NAMED);
-    }
+    else show_moved();
 }
 
 static void menu_tap(int what)
@@ -796,8 +805,12 @@ static void offer_key(Key key)
     }
 }
 
-// Whether there is another named button to change places with.
-static bool movable(void) { return named(e.remote) > 1; }
+// Whether there is something else among the named ones to change places with.
+static bool movable(void)
+{
+    int unit[BUTTONS_MAX];
+    return named_units(e.remote, unit) > 1;
+}
 
 // A button's screen with all four: two by two, as they look.
 static void quarters_key(Key key)
@@ -824,7 +837,8 @@ static void move_key(Key key)
     else if (key == K_ACTION) move_to(e.place);
     else {
         int next = e.place + (key == K_LEFT ? -1 : key == K_RIGHT ? 1 : key == K_UP ? -2 : 2);
-        if (next >= 0 && next < named(e.remote)) {
+        int unit[BUTTONS_MAX];
+        if (next >= 0 && next < named_units(e.remote, unit)) {
             e.place = next;
             screen_changed();
         }
@@ -1065,9 +1079,10 @@ static void how_screen(void)
 static void move_screen(void)
 {
     title("Tap its new place");
-    int order[BUTTONS_MAX], n = 0, moved = remote_index(e.remote, e.id);
-    for (int i = 0; i < e.remote->count; i++)
-        if (is_named(e.remote->buttons[i].id) && i != moved) order[n++] = i;
+    int order[BUTTONS_MAX], unit[BUTTONS_MAX], units = named_units(e.remote, unit), n = 0;
+    int moved = unit[place_of(e.remote)];
+    for (int u = 0; u < units; u++)
+        if (unit[u] != moved) order[n++] = unit[u];
     memmove(&order[e.place + 1], &order[e.place], (size_t)(n - e.place) * sizeof order[0]);
     order[e.place] = moved;
     e.column = screen_list(42, 2 * TILE_W + 8);
@@ -1077,9 +1092,13 @@ static void move_screen(void)
         // a tile sends its place; the moved one, itself
         lv_obj_t *o = screen_item(e.column, B_FIRST + (it ? BUTTONS_MAX : i), it ? LOOK_ACTION : LOOK_KEY,
                                   i % 2 * (TILE_W + 8), i / 2 * (TILE_H + 8), TILE_W, TILE_H);
-        lv_obj_t *name;
-        name_text(o, e.remote->buttons[order[i]].id + 2, &kui_font_button, TILE_W - 20, 2, &name);
-        lv_obj_center(name);
+        bool up;
+        char both[LABEL_MAX + 4];
+        if (button_pair(e.remote, order[i], &up) < 0) named_face(o, e.remote->buttons[order[i]].id + 2, TILE_W);
+        else {
+            pair_label(e.remote, order[i], both);
+            named_face(o, both, TILE_W);
+        }
         if (it) lit = o;
     }
     // the list stays where the finger or the last move left it, as far as the lit one allows

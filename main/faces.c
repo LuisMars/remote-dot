@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "faces.h"
+#include <stdio.h>
 
 lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h)
 {
@@ -210,7 +211,10 @@ static lv_obj_t *middle(lv_obj_t *o, const char *id)
 #define PILL          44
 static char SMALL_SIGN;   // tags what a rocker changes, on each half
 
-void rocker_half(lv_obj_t *o, const Placed *mine, const Placed *other)
+// Makes the button o, the cell mine, one half of a shape it shares with the cell other. What the pair
+// changes is picture, or else word.
+static void joined(lv_obj_t *o, const Placed *mine, const Placed *other, bool plus, const lv_image_dsc_t *picture,
+                   const char *word)
 {
     const Placed *above = mine->y < other->y ? mine : other, *below = above == mine ? other : mine;
     bool up = above == mine;
@@ -221,6 +225,7 @@ void rocker_half(lv_obj_t *o, const Placed *mine, const Placed *other)
     lv_obj_set_height(o, high);
     lv_obj_add_state(o, LV_STATE_USER_4);
     lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_PRESSED);
     lv_obj_set_style_transform_width(o, 0, LV_STATE_PRESSED);
     lv_obj_set_style_transform_height(o, 0, LV_STATE_PRESSED);
@@ -229,15 +234,104 @@ void rocker_half(lv_obj_t *o, const Placed *mine, const Placed *other)
     lv_style_value_t v;
     lv_obj_get_local_style_prop(o, LV_STYLE_BG_COLOR, &v, 0);
     fill(shape, lv_color_to_u32(v.color) & 0xFFFFFF, PILL);
-    lv_obj_get_local_style_prop(o, LV_STYLE_BG_COLOR, &v, LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(shape, v.color, LV_STATE_PRESSED);
-    bool alone;
-    rocker(mine->slot->id, &alone);   // alone: whether this half is the + one
-    offset(icon_on(o, icon(alone ? ICON_PLUS_SIGN : ICON_MINUS_SIGN)), 0,
+    static const lv_state_t states[] = {LV_STATE_CHECKED, LV_STATE_PRESSED};
+    for (int i = 0; i < 2; i++)
+        if (lv_obj_get_local_style_prop(o, LV_STYLE_BG_COLOR, &v, states[i]) == LV_STYLE_RES_FOUND)
+            lv_obj_set_style_bg_color(shape, v.color, states[i]);
+    offset(icon_on(o, icon(plus ? ICON_PLUS_SIGN : ICON_MINUS_SIGN)), 0,
            (up ? SIGN_FROM_END : high - SIGN_FROM_END) - high / 2);
-    lv_obj_t *small = middle(o, mine->slot->id);
+    lv_obj_t *small;
+    if (picture) small = icon_on(o, picture);
+    else {
+        small = text(o, word, &kui_font_button, LV_SIZE_CONTENT);
+        lv_point_t size;
+        lv_text_get_size(&size, word, &kui_font_button, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (size.x > mine->w - 16) {
+            lv_label_set_long_mode(small, LV_LABEL_LONG_MODE_DOTS);
+            lv_obj_set_size(small, mine->w - 16, lv_font_get_line_height(&kui_font_button));
+        }
+    }
     lv_obj_set_user_data(small, &SMALL_SIGN);
     offset(small, 0, (top + bottom) / 2 - from - high / 2);
+}
+
+void rocker_half(lv_obj_t *o, const Placed *mine, const Placed *other)
+{
+    bool plus, alone;
+    const char *word = rocker(mine->slot->id, &plus);
+    const lv_image_dsc_t *picture = icon_for(mine->slot->id, "", &alone);
+    joined(o, mine, other, plus, picture, is(word, "Ch") ? "CH" : word);
+}
+
+// ---- pairs of named buttons ----
+
+// The words of stem but the first that says what the quantity is: whose it is. Else all of it.
+static void whose(const char *stem, Quantity what, char out[LABEL_MAX])
+{
+    size_t used = 0;
+    bool dropped = false;
+    out[0] = 0;
+    for (const char *p = stem; *p; p += strcspn(p, " "), p += strspn(p, " ")) {
+        char word[LABEL_MAX], rest[LABEL_MAX];
+        snprintf(word, sizeof word, "%.*s up", (int)strcspn(p, " "), p);
+        if (!dropped && pair_stem(word, rest) == what) {
+            dropped = true;
+            continue;
+        }
+        used += (size_t)snprintf(out + used, LABEL_MAX - used, "%s%.*s", used ? " " : "", (int)strcspn(p, " "), p);
+    }
+    if (!used) snprintf(out, LABEL_MAX, "%s", *stem ? stem : "Light");
+}
+
+// Whether another pair of r changes the same quantity as the one with its halves at a and b.
+static bool another_like(const Remote *r, int a, int b, Quantity what)
+{
+    for (int i = 0; i < r->count; i++) {
+        bool up;
+        char stem[LABEL_MAX];
+        if (i == a || i == b || strncmp(r->buttons[i].id, "x:", 2) || button_pair(r, i, &up) < 0) continue;
+        if (pair_stem(r->buttons[i].id + 2, stem) == what) return true;
+    }
+    return false;
+}
+
+void pair_face(lv_obj_t *o, const Remote *r, int at, const Placed *mine, const Placed *other)
+{
+    bool plus, alone;
+    int partner = button_pair(r, at, &plus);
+    char stem[LABEL_MAX], word[LABEL_MAX];
+    Quantity what = pair_stem(button_label(r->kind, r->buttons[at].id), stem);
+    static const char *const LIKE[] = {[Q_VOLUME] = "vol_up", [Q_SPEED] = "speed_up", [Q_LIGHT] = "brighter"};
+    const lv_image_dsc_t *picture = NULL;
+    if (what != Q_OTHER && another_like(r, at, partner, what)) whose(stem, what, word);
+    else if (what == Q_CHANNEL) snprintf(word, sizeof word, "CH");
+    else if (what == Q_BASS) snprintf(word, sizeof word, "Bass");
+    else if (what == Q_OTHER) snprintf(word, sizeof word, "%s", stem);
+    else picture = icon_for(LIKE[what], "", &alone);
+    joined(o, mine, other, plus, picture, word);
+}
+
+void pair_label(const Remote *r, int at, char out[LABEL_MAX + 4])
+{
+    char stem[LABEL_MAX];
+    pair_stem(button_label(r->kind, r->buttons[at].id), stem);
+    snprintf(out, LABEL_MAX + 4, "%s + -", *stem ? stem : "Light");
+}
+
+#define ASIDE  22    // how far a word moves to lie wholly in the other half
+#define SHORT  130   // half a shape under this has no such room for an icon
+
+void pair_settle(lv_obj_t *plus, lv_obj_t *minus)
+{
+    int to = lv_obj_has_state(plus, LV_STATE_CHECKED) ? ASIDE
+           : lv_obj_has_state(minus, LV_STATE_CHECKED) ? -ASIDE : 0;
+    lv_obj_t *half[] = {plus, minus};
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *small = small_sign(half[i]);
+        bool none = to && lv_obj_check_type(small, &lv_image_class) && lv_obj_get_style_height(half[i], 0) < SHORT;
+        lv_obj_set_hidden(small, none);
+        lv_obj_set_style_translate_y(small, to, 0);
+    }
 }
 
 lv_obj_t *small_sign(lv_obj_t *half)

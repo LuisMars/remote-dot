@@ -235,6 +235,14 @@ static int page_count(const Remote *r) { return main_pages(r) + named(r); }
 
 static bool is_grid(void) { return named(current()) && ui.page == main_pages(current()); }
 
+// Where the button at has its cell, or the tile that adds one for -1.
+static int cell_at(const GridCell *cell, int n, int at)
+{
+    for (int i = 0; i < n; i++)
+        if (cell[i].at == at) return i;
+    return -1;
+}
+
 // Volume, playback and power are what a hand goes to; these step back.
 static bool used_less(const char *id) { return is(id, "input") || is(id, "menu") || is(id, "pause") || is(id, "timer"); }
 
@@ -365,42 +373,70 @@ static lv_obj_t *list(int x, int width)
     return o;
 }
 
+// Whether the D-pad has anything to select on the page of named buttons: blue to send it, and an arrow to
+// move by.
+static bool selects(const Remote *r)
+{
+    bool arrow = !*r->keys[K_UP] || !*r->keys[K_DOWN] || !*r->keys[K_LEFT] || !*r->keys[K_RIGHT];
+    return arrow && !*r->keys[K_ACTION];
+}
+
+// Each pair of the page puts its sign where the choice now leaves room. first: the item of the first cell.
+static void settle_pairs(const Remote *r, int first)
+{
+    GridCell cell[BUTTONS_MAX + 1];
+    int n = grid_cells(r, cell);
+    for (int i = 0; i < n; i++) {
+        bool up;
+        int other = cell[i].at < 0 ? -1 : button_pair(r, cell[i].at, &up);
+        if (other < 0 || !up) continue;
+        pair_settle(ui.items[first + i].obj, ui.items[first + cell_at(cell, n, other)].obj);
+    }
+}
+
 // The named buttons: the D-pad moves the selection, blue sends it.
 static void grid_page(const Remote *r)
 {
     bool more = page_count(r) > 1;   // beside the grid, where Home has Add
     int width = more ? 155 : 205;
     lv_obj_t *column = list(42, 2 * width + 8);
+    GridCell cell[BUTTONS_MAX + 1];
+    int n = grid_cells(r, cell), rows = 0;
+    for (int i = 0; i < n; i++)
+        if (cell[i].row >= rows) rows = cell[i].row + 1;
     // a few buttons fill the page between them; more are a list
-    int tiles = 1, shown = 0;
-    for (int i = 0; i < r->count; i++) tiles += !strncmp(r->buttons[i].id, "x:", 2);
-    int high = tiles <= 2 ? 200 : tiles <= 4 ? 155 : 96, top = tiles <= 2 ? (LIST_END - LIST_Y - high) / 2 : 0;
+    int high = rows == 1 ? 200 : rows == 2 ? 155 : 96, top = rows == 1 ? (LIST_END - LIST_Y - high) / 2 : 0;
     // with a coloured key among them, blue cannot also say which is selected: a ring does
     bool coloured = false;
     for (int i = 0; i < r->count; i++)
         coloured |= !strncmp(r->buttons[i].id, "x:", 2) && icon_dot(r->buttons[i].id + 2) != DOT_NONE;
-    void (*selectable)(lv_obj_t *) = coloured ? focusable : choosable;
-    for (int i = 0; i < r->count; i++) {
-        const char *id = r->buttons[i].id;
-        if (strncmp(id, "x:", 2)) continue;
-        lv_obj_t *o = button(column, DO_SEND, i, LOOK_KEY, shown % 2 * (width + 8), top + shown / 2 * (high + 8),
-                             width, high);
-        ui.items[ui.count - 1].repeats = r->buttons[i].repeats;
-        selectable(o);
-        named_key(o, r, id, width);
-        shown++;
+    for (int i = 0; i < n; i++) {
+        int at = cell[i].at, other = -1;
+        bool up;
+        if (at >= 0) other = button_pair(r, at, &up);
+        Placed mine = {NULL, (int16_t)(cell[i].col * (width + 8)), (int16_t)(top + cell[i].row * (high + 8)),
+                       (int16_t)width, (int16_t)high};
+        lv_obj_t *o = button(column, at < 0 ? DO_NEW_BUTTON : DO_SEND, at < 0 ? 0 : at,
+                             at < 0 ? LOOK_QUIET : other >= 0 ? LOOK_SOLID : LOOK_KEY, mine.x, mine.y, width, high);
+        if (at >= 0) ui.items[ui.count - 1].repeats = r->buttons[at].repeats;
+        if (coloured && other < 0) focusable(o);
+        else choosable(o);
+        if (at < 0) put_icon(o, icon(ICON_PLUS));
+        else if (other < 0) named_key(o, r, r->buttons[at].id, width);
+        else {
+            Placed theirs = mine;
+            theirs.y = (int16_t)(mine.y + (up ? high + 8 : -high - 8));
+            pair_face(o, r, at, &mine, &theirs);
+        }
     }
-    // and the tile that adds one
-    lv_obj_t *add = button(column, DO_NEW_BUTTON, 0, LOOK_QUIET, shown % 2 * (width + 8), top + shown / 2 * (high + 8),
-                           width, high);
-    selectable(add);
-    put_icon(add, icon(ICON_PLUS));
-    shown++;
-    if (ui.cell >= shown) ui.cell = shown - 1;
-    lv_obj_t *chosen = ui.items[ui.count - shown + ui.cell].obj;
-    lv_obj_set_state(chosen, LV_STATE_CHECKED, true);
-    lv_obj_update_layout(column);
-    lv_obj_scroll_to_view(chosen, LV_ANIM_OFF);
+    if (ui.cell >= n) ui.cell = n - 1;
+    if (selects(r)) {
+        lv_obj_t *chosen = ui.items[ui.count - n + ui.cell].obj;
+        lv_obj_set_state(chosen, LV_STATE_CHECKED, true);
+        lv_obj_update_layout(column);
+        lv_obj_scroll_to_view(chosen, LV_ANIM_OFF);
+    }
+    settle_pairs(r, ui.count - n);
     if (!more) return;
     lv_obj_t *next = button(lv_screen_active(), DO_MORE, 0, LOOK_QUIET, 368, LIST_Y, 92, LIST_END - LIST_Y);
     lv_obj_set_style_radius(next, 32, 0);
@@ -683,11 +719,9 @@ void screen_named(int remote, const char *id)
     const Remote *r = current();
     if (!named(r)) return;
     ui.page = main_pages(r);
-    for (int i = 0; i < r->count; i++) {
-        if (strncmp(r->buttons[i].id, "x:", 2)) continue;
-        if (id && is(r->buttons[i].id, id)) break;
-        ui.cell++;
-    }
+    GridCell cell[BUTTONS_MAX + 1];
+    int n = grid_cells(r, cell), found = cell_at(cell, n, id ? remote_index(r, id) : -1);
+    ui.cell = found >= 0 ? found : cell_at(cell, n, -1);
 }
 
 // A send, now or as soon as the sync, or the end of a listen that teaching left behind, is over.
@@ -895,6 +929,18 @@ static void skin_key(Key key)
     ui_skin(next);
 }
 
+// The cell the D-pad moves to, or -1: left and right in reading order, up and down in the column, past the
+// cells nothing is in. With Left or Right sending something, Up and Down read on as well.
+static int grid_step(const Remote *r, Key key)
+{
+    GridCell cell[BUTTONS_MAX + 1];
+    int n = grid_cells(r, cell), from = ui.cell, step = key == K_LEFT || key == K_UP ? -1 : 1;
+    bool reading = key == K_LEFT || key == K_RIGHT || *r->keys[K_LEFT] || *r->keys[K_RIGHT];
+    for (int i = from + step; i >= 0 && i < n; i += step)
+        if (reading || cell[i].col == cell[from].col) return i;
+    return -1;
+}
+
 static void page_key(Key key)
 {
     Remote *r = current();
@@ -916,10 +962,14 @@ static void page_key(Key key)
         if (key == K_BACK) {
             if (!main_pages(r)) open_home();
             else ui.page = 0, ui.dirty = true, feel(FEEL_PRESS);
-        } else if (key == K_ACTION) act(&ui.items[first + ui.cell], key, true, lv_tick_get());
-        else {   // two to a row
-            int next = ui.cell + (key == K_LEFT ? -1 : key == K_RIGHT ? 1 : key == K_UP ? -2 : 2);
-            if (next >= 0 && next < count) select_item(first + ui.cell, first + next), ui.cell = next;
+        } else if (!selects(r)) return;
+        else if (key == K_ACTION) act(&ui.items[first + ui.cell], key, true, lv_tick_get());
+        else {
+            int next = grid_step(r, key);
+            if (next < 0) return;
+            select_item(first + ui.cell, first + next);
+            ui.cell = next;
+            settle_pairs(r, first);
         }
         return;
     }

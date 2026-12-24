@@ -39,6 +39,13 @@ void named_face(lv_obj_t *o, const char *name, int width);
 void named_key(lv_obj_t *o, const Remote *r, const char *id, int width);
 // The quantity a rocker changes, or NULL; up is its top half.
 const char *rocker(const char *id, bool *up);
+// Makes the button o, a cell of the page of named buttons at mine, one half of r->buttons[at]'s pair, whose
+// other half is the cell at other.
+void pair_face(lv_obj_t *o, const Remote *r, int at, const Placed *mine, const Placed *other);
+void pair_label(const Remote *r, int at, char out[LABEL_MAX + 4]);   // the pair as one: "Volume + -"
+// After the D-pad's choice moved: what a pair changes stays clear of a picked half, which would cut it in
+// two colours.
+void pair_settle(lv_obj_t *plus, lv_obj_t *minus);
 // The sign between + and - on a half of a joined rocker, or NULL.
 lv_obj_t *small_sign(lv_obj_t *half);
 // A rocker's other half on the page, or NULL.
