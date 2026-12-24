@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The real UI on a native LVGL display. submit() records the job and the test supplies answers.
 #include "app.h"
+#include "faces.h"
 #include "lvgl.h"
 #include "src/misc/lv_text_private.h"
 #include <assert.h>
@@ -775,6 +776,16 @@ static void test_tv_keys(void)
     tap_text("TV");
     assert(!says("OK") && !says("Back") && !says("Power") && !says("Mute"));
 
+    // a room's name fits in full beside the legend, which stacks to make room
+    Remote *room = make(TV, "Living room", NULL);
+    boot(FINE, 1, &room);
+    tap_text("Living");
+    lv_point_t size;
+    lv_text_get_size(&size, "Living room", &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    assert(says("OK") && says("Back"));
+    assert(lv_obj_get_width(find_label(lv_screen_active(), "Living")) >= size.x);
+    shot("tv_room_name");
+
     // a long name gives way to the legend
     Remote *longer = make(TV, "Living room television 2", NULL);
     boot(FINE, 1, &longer);
@@ -1011,6 +1022,18 @@ static void test_sync_input(void)
     run(1100);
     answer(true);
     assert(!jobs && !lv_obj_has_state(s.obj, LV_STATE_PRESSED));
+
+    // a finger on a second button while a press waits is dead: it starts nothing later
+    open_during_sync("Alpha");
+    tap_slot(r, 0, "power");
+    s = spot(r, 0, "vol_up");
+    touch(s.x, s.y, true);
+    answer(true);
+    answer(true);
+    run(400);
+    assert(jobs == 1);
+    touch(s.x, s.y, false);
+    assert(jobs == 1);
 
     // a finger still down carries on holding
     open_during_sync("Alpha");

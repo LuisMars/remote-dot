@@ -18,6 +18,7 @@
 #define LIST_Y      (BAR_H + 8)
 #define LIST_END    386  // where a list stops, so that its last row is clear of the curve
 #define LEGEND_GAP  12
+#define STACK_END   408   // and of the legend with one word above the other, which reaches higher
 #define WAIT_MS     1000   // a press that waited longer for a sync is forgotten
 #define ITEMS       (BUTTONS_MAX + 4)
 
@@ -230,35 +231,48 @@ static void keys_only_page(const Remote *r)
         put_word(button(lv_screen_active(), DO_MORE, 0, LOOK_KEY, 156, 268, 190, 116), "More", &kui_font_button);
 }
 
-// What blue and red send that the page does not show, beside the real buttons: blue left of red.
-// Returns where it starts, or LEGEND_END + LEGEND_GAP when there is nothing to say.
-static int legend(const Remote *r)
+// What blue and red send that the page does not show, beside the real buttons: blue left of red, or above
+// it when the title needs the room. Returns where it starts, or LEGEND_END + LEGEND_GAP when there is
+// nothing to say.
+static int legend(const Remote *r, bool stacked)
 {
     static const struct { Key key; uint32_t colour; } KEYS[] = {{K_BACK, COLOR_RED}, {K_ACTION, COLOR_BLUE}};
     Placed p[PLACED_MAX];
     int n = layout_place(r, ui.page, p), x = LEGEND_END + LEGEND_GAP;
     int height = lv_font_get_line_height(&kui_font_button);
+    const char *word[2] = {0};
+    int wide[2] = {0}, widest = 0;
     for (int i = 0; i < 2; i++) {
         const char *id = layout_key(r, KEYS[i].key);
         if (!id || find(p, n, id) >= 0) continue;
-        if (!ui.legend) ui.legend = box(lv_screen_active(), 0, ARROW_Y - height / 2, SCREEN_W, height);
-        const char *word = is(id, "ok") ? "OK" : is(id, "back") ? "Back" : id;
+        word[i] = is(id, "ok") ? "OK" : is(id, "back") ? "Back" : id;
         lv_point_t size;
-        lv_text_get_size(&size, word, &kui_font_button, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        x -= LEGEND_GAP + size.x;
-        lv_obj_t *label = text(ui.legend, word, &kui_font_button, size.x);
+        lv_text_get_size(&size, word[i], &kui_font_button, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        wide[i] = size.x;
+        if (size.x > widest) widest = size.x;
+    }
+    if (!word[0] && !word[1]) return x;
+    stacked = stacked && word[0] && word[1];
+    if (stacked) x = STACK_END - widest - 6 - 14;
+    ui.legend = box(lv_screen_active(), 0, stacked ? 6 : ARROW_Y - height / 2, SCREEN_W, stacked ? 2 * height : height);
+    for (int i = 0; i < 2; i++) {
+        if (!word[i]) continue;
+        int left = stacked ? x : (x -= LEGEND_GAP + wide[i] + 6 + 14);
+        int top = stacked && i == 0 ? height : 0;   // red below
+        lv_obj_t *label = text(ui.legend, word[i], &kui_font_button, wide[i]);
         lv_obj_set_style_text_color(label, lv_color_hex(TEXT), 0);
-        lv_obj_set_pos(label, x, 0);
-        x -= 6 + 14;
-        fill(box(ui.legend, x, height / 2 - 7, 14, 14), KEYS[i].colour, LV_RADIUS_CIRCLE);
+        lv_obj_set_pos(label, left + 14 + 6, top);
+        fill(box(ui.legend, left, top + height / 2 - 7, 14, 14), KEYS[i].colour, LV_RADIUS_CIRCLE);
     }
     return x;
 }
 
+#define TITLE_X (ARROW_X + 52)   // right after the arrow's target
+
 // The remote's name between the arrow and the legend: in the middle of the glass if it fits there.
 static void title(const char *name, int right)
 {
-    int left = ARROW_X + 53, middle = SCREEN_W / 2;
+    int left = TITLE_X, middle = SCREEN_W / 2;
     int half = right - middle < middle - left ? right - middle : middle - left;
     lv_point_t size;
     lv_text_get_size(&size, name, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
@@ -314,7 +328,14 @@ static void remote_screen(void)
     lv_obj_set_style_bg_opa(glow, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(glow, LV_OPA_COVER, LV_STATE_PRESSED);
     put_icon(back, &kui_glyph_chev_l_30, TEXT);
-    int start = r->count && !is_grid() ? legend(r) : LEGEND_END + LEGEND_GAP;
+    bool keys = r->count && !is_grid();
+    int start = keys ? legend(r, false) : LEGEND_END + LEGEND_GAP;
+    lv_point_t size;
+    lv_text_get_size(&size, r->name, &kui_font_name, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (start <= LEGEND_END && size.x > start - 8 - TITLE_X) {
+        lv_obj_delete(ui.legend);
+        start = legend(r, true);
+    }
     title(r->name, start <= LEGEND_END ? start - 8 : TITLE_END);
 
     if (!r->count) {
@@ -533,7 +554,8 @@ static void touched(lv_event_t *e)
         ui.touch.obj = item >= 0 ? o : NULL;
         // nor does a button light up if its signal could not go out
         bool full = item >= 0 && ui.waiting.on && ui.items[item].action == DO_SEND && o != ui.lit;
-        if (ui.touch.dead || full) lv_obj_set_state(o, LV_STATE_PRESSED, false);
+        ui.touch.dead |= full;
+        if (ui.touch.dead) lv_obj_set_state(o, LV_STATE_PRESSED, false);
         return;
     }
     if (!ui.touch.down) return;
