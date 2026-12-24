@@ -28,8 +28,6 @@
 #define ASKED_MAX   32   // new tags remembered as asked about
 #define TAG_KEEP_MS 5000   // a tag that had to wait longer than this is forgotten
 #define TITLE_X     (ARROW_X + 52)   // right after the arrow's target
-#define SHRINK      3     // how far a button's edges draw in under the finger
-#define EASE_MS     80    // and take to come back
 
 typedef enum { DO_SEND, DO_MORE, DO_HOME, DO_OPEN, DO_ADD, DO_LEARN, DO_RESTORE, DO_EDIT, DO_NEW_BUTTON,
                DO_PAGE, DO_SKINS, DO_SKIN } Action;
@@ -40,7 +38,8 @@ typedef struct { lv_obj_t *obj; Action action; int arg; bool repeats; const char
 static struct {
     Library library;
     StoreResult store;
-    bool loaded, home, dirty, want_sync, restore_failed;
+    bool loaded, home, dirty, want_sync;
+    const char *restore_trouble;   // why the last restore did not work, or NULL
     bool skins, skin_unsaved;   // on the skin page; the choice is still to be stored
     int index, page, selected, cell, busy;   // the D-pad's tile on Home (-1: none) and button in a grid; busy: a job or -1
     Item items[ITEMS];
@@ -170,27 +169,6 @@ static void listen_to(lv_obj_t *o, int item)
     static const lv_event_code_t codes[] = {LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED,
                                             LV_EVENT_PRESS_LOST};
     for (int i = 0; i < 4; i++) lv_obj_add_event_cb(o, touched, codes[i], (void *)(intptr_t)item);
-}
-
-// It draws in at once under the finger, and eases back.
-static void give(lv_obj_t *o)
-{
-    static const lv_style_prop_t size[] = {LV_STYLE_TRANSFORM_WIDTH, LV_STYLE_TRANSFORM_HEIGHT, 0};
-    static lv_style_transition_dsc_t back, at_once;
-    static lv_style_t eases;
-    static bool made;
-    if (!made) {
-        lv_style_transition_dsc_init(&back, size, lv_anim_path_ease_out, EASE_MS, 0, NULL);
-        lv_style_transition_dsc_init(&at_once, size, lv_anim_path_linear, 0, 0, NULL);
-        lv_style_init(&eases);
-        lv_style_set_transition(&eases, &back);
-        made = true;
-    }
-    lv_obj_set_style_transform_width(o, -SHRINK, LV_STATE_PRESSED);
-    lv_obj_set_style_transform_height(o, -SHRINK, LV_STATE_PRESSED);
-    lv_obj_set_style_transition(o, &at_once, LV_STATE_PRESSED);
-    // added, not local: LVGL takes a property's time from the first style that names it, and local ones come first
-    lv_obj_add_style(o, &eases, 0);
 }
 
 static lv_obj_t *button(lv_obj_t *parent, Action action, int arg, Look look, int x, int y, int w, int h)
@@ -477,7 +455,7 @@ static void tile(lv_obj_t *column, int i, int width, int height)
 // What went wrong with the storage, and what to do about it; NULL when nothing did.
 static const char *notice(char *out, size_t cap)
 {
-    if (ui.restore_failed) return "Restore failed.\nCheck SD card";
+    if (ui.restore_trouble) return ui.restore_trouble;
     if (!ui.store.ok) return "Read failed.\nRestart the app";
     if (ui.store.damaged == 1) return "1 unreadable.\nAdd it again";
     if (ui.store.damaged > 1) {
@@ -756,7 +734,7 @@ static void act(const Item *item, Key key, bool held, uint32_t at)
         break;
     case DO_OPEN: open_remote(item->arg); break;
     case DO_RESTORE:
-        ui.restore_failed = false;
+        ui.restore_trouble = NULL;
         ui.dirty = true;
         start((Job){.kind = JOB_RESTORE, .library = &ui.library});
         break;
@@ -1120,7 +1098,8 @@ void ui_answer(const Answer *answer)
         if (answer->kind == JOB_SYNC) store.damaged = ui.store.damaged;   // only a load or a restore counts them
         bool changed = answer->kind == JOB_RESTORE || store.damaged != ui.store.damaged ||
                        store.backup_failed != ui.store.backup_failed || store.can_restore != ui.store.can_restore;
-        ui.restore_failed = answer->kind == JOB_RESTORE && !store.ok && !edit_on();   // Edit says so itself
+        ui.restore_trouble = answer->kind == JOB_RESTORE && !edit_on()   // Edit says so itself
+                                 ? edit_restore_trouble(&store, ui.library.count > 0) : NULL;
         store.ok |= ui.store.ok;
         ui.store = store;
         if (changed && ui.home) ui.dirty = true;

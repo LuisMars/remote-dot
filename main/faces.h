@@ -18,6 +18,7 @@ static inline bool is(const char *a, const char *b) { return !strcmp(a, b); }
 
 lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h);
 void fill(lv_obj_t *o, uint32_t colour, int radius);
+void give(lv_obj_t *o);   // it draws in at once under the finger, and eases back
 // The D-pad's choice in a list: blue, with a light edge and what is on it light too. Before its face is put on.
 void choosable(lv_obj_t *o);
 lv_obj_t *text(lv_obj_t *parent, const char *s, const lv_font_t *font, int width);

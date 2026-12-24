@@ -13,6 +13,7 @@
 
 #define TITLE_X 164   // the bar, right of the arrow's target
 #define TITLE_W 260
+#define TWO_LINES_W 224   // two lines reach the top of the glass, where the corner starts sooner
 #define ROW_X   61
 #define ROW_W   380
 #define ROW_H   88
@@ -298,16 +299,25 @@ static void forget(bool backup_kept)
     result(e.said, backup_kept ? "The backup on the card was not deleted." : NULL);
 }
 
+const char *edit_restore_trouble(const StoreResult *store, bool added)
+{
+    if (store->no_card) return "No card found";
+    if (store->backup_failed && (!store->ok || !added)) return "Restore failed. Check SD card";
+    return store->ok ? NULL : "Restore failed. Storage error";
+}
+
 static void restored(const StoreResult *store)
 {
     const Library *lib = screen_library();
     int added = lib->count - e.count;
     for (int i = 0; i < lib->count; i++)
         if (lib->items[i] == e.remote) e.index = i;   // the new ones may sort before it
-    const char *says = e.said;
-    if (!store->ok) says = store->backup_failed ? "Restore failed. Check SD card" : "No card found";
-    else if (added) snprintf(e.said, sizeof e.said, "Restored %d remote%s", added, added > 1 ? "s" : "");
-    else says = store->can_restore && lib->count >= REMOTES_MAX ? "16 remotes is the limit" : "Nothing to restore";
+    const char *says = edit_restore_trouble(store, added > 0);
+    if (!says && added) {
+        snprintf(e.said, sizeof e.said, "Restored %d remote%s", added, added > 1 ? "s" : "");
+        says = e.said;
+    } else if (!says)
+        says = store->can_restore && lib->count >= REMOTES_MAX ? "16 remotes is the limit" : "Nothing to restore";
     result(says, NULL);
 }
 
@@ -881,8 +891,15 @@ void edit_tick(void)
 
 static void title(const char *s)
 {
+    // a long name goes in the smaller face, and on two lines when one is too short for it
+    const lv_font_t *font = &kui_font_name;
+    lv_point_t size;
+    lv_text_get_size(&size, s, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (size.x > TITLE_W) font = &kui_font_button;
+    lv_text_get_size(&size, s, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    bool two = size.x > TITLE_W;
     lv_obj_t *o;
-    int height = name_text(lv_screen_active(), s, &kui_font_name, TITLE_W, 1, &o);
+    int height = name_text(lv_screen_active(), s, font, two ? TWO_LINES_W : TITLE_W, two ? 2 : 1, &o);
     lv_obj_set_style_text_color(o, lv_color_hex(skin->text), 0);
     lv_obj_set_pos(o, TITLE_X, ARROW_Y - height / 2);
 }

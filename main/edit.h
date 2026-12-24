@@ -23,6 +23,9 @@ bool edit_awaits_tag(void);
 void edit_tag(const char *tag);          // while edit_awaits_tag()
 bool edit_offer_tag(const char *tag);    // false when it is being asked about another
 
+// What to say of a restore that did not work, here and on Home; NULL when nothing stopped it.
+const char *edit_restore_trouble(const StoreResult *store, bool added);
+
 void edit_answer(const Answer *answer);   // to JOB_SAVE, JOB_DELETE and JOB_RESTORE while edit_on()
 
 // While edit_on() only.

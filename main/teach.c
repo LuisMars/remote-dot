@@ -181,6 +181,7 @@ static int pages(void) { return t.walk[t.steps - 1].page + 1; }
 
 static void advance(void)
 {
+    t.on_copy = false;
     if (t.single) {   // the one button is done with
         leave();
         return;
@@ -246,7 +247,8 @@ static void begin(Remote *r, bool fresh, int index)
     t.remote = r;
     t.fresh = fresh;
     t.index = index;
-    t.test_due = !r->count;
+    t.test_due = true;   // nothing has been taught and tried: copies came from elsewhere
+    for (int i = 0; i < r->count; i++) t.test_due &= r->buttons[i].sends != 0;
     t.failed = t.unsaved = t.stored = t.copied = t.on_copy = false;
     t.skipped = 0;
     t.unwanted = screen_busy() == JOB_LISTEN;   // one from before
@@ -737,12 +739,11 @@ static void point(Key key)
     screen_changed();
 }
 
-// Up from the top row of a page is "Copy", when it is there: the D-pad's way to it.
+// Up from the top row of the first page is "Copy", when it is there: the D-pad's way to it.
 static bool above_is_copy(Key key)
 {
     if (key != K_UP || !can_copy()) return false;
-    int up = beside(key);
-    return up < 0 || t.walk[up].page != t.page;
+    return beside(key) < 0;   // the top of the first page: from a later one, up goes back a page
 }
 
 void teach_key(Key key)
@@ -960,6 +961,7 @@ static int width_of(const char *s, const lv_font_t *font)
 static bool same_is_long(void)
 {
     if (!t.same) return false;
+    if (t.narrow) return width_of(t.same, &kui_font_button) > NARROW_W;   // a line of its own, under "Same as"
     char out[48];
     snprintf(out, sizeof out, "Same as %s", t.same);
     return width_of(out, &kui_font_button) - (int)strlen(out) > PROMPT_W;
@@ -988,6 +990,7 @@ static const char *prompt(char *out, size_t cap, uint32_t *colour)
         *colour = skin->accent;
         if (same_is_long()) return t.single ? "Same as another" : "Same as a named one";
         snprintf(out, cap, "Same as %s", t.same);
+        if (t.narrow && width_of(out, &kui_font_button) > NARROW_W) out[strlen("Same as")] = '\n';
         return out;
     }
     switch (t.learner.state) {

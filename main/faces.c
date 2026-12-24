@@ -12,6 +12,30 @@ lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h)
     return o;
 }
 
+#define SHRINK  3     // how far a button's edges draw in under the finger
+#define EASE_MS 80    // and take to come back
+
+// It draws in at once under the finger, and eases back.
+void give(lv_obj_t *o)
+{
+    static const lv_style_prop_t size[] = {LV_STYLE_TRANSFORM_WIDTH, LV_STYLE_TRANSFORM_HEIGHT, 0};
+    static lv_style_transition_dsc_t back, at_once;
+    static lv_style_t eases;
+    static bool made;
+    if (!made) {
+        lv_style_transition_dsc_init(&back, size, lv_anim_path_ease_out, EASE_MS, 0, NULL);
+        lv_style_transition_dsc_init(&at_once, size, lv_anim_path_linear, 0, 0, NULL);
+        lv_style_init(&eases);
+        lv_style_set_transition(&eases, &back);
+        made = true;
+    }
+    lv_obj_set_style_transform_width(o, -SHRINK, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_height(o, -SHRINK, LV_STATE_PRESSED);
+    lv_obj_set_style_transition(o, &at_once, LV_STATE_PRESSED);
+    // added, not local: LVGL takes a property's time from the first style that names it, and local ones come first
+    lv_obj_add_style(o, &eases, 0);
+}
+
 void fill(lv_obj_t *o, uint32_t colour, int radius)
 {
     lv_obj_set_style_bg_color(o, lv_color_hex(colour), 0);
@@ -123,6 +147,10 @@ static void coloured_key(lv_obj_t *o, Dot dot)
     lv_obj_set_style_bg_color(key, lv_color_hex(skin->text), LV_STATE_PRESSED);
     lv_obj_set_style_transform_width(key, -RING_ROOM, LV_STATE_CHECKED);
     lv_obj_set_style_transform_height(key, -RING_ROOM, LV_STATE_CHECKED);
+    give(key);
+    // under a finger inside the ring it draws in from there
+    lv_obj_set_style_transform_width(key, -RING_ROOM - SHRINK, LV_STATE_CHECKED | LV_STATE_PRESSED);
+    lv_obj_set_style_transform_height(key, -RING_ROOM - SHRINK, LV_STATE_CHECKED | LV_STATE_PRESSED);
     lv_obj_t *letter = text(o, KEYS[dot].initial, &kui_font_title, LV_SIZE_CONTENT);
     lv_obj_set_style_text_color(letter, lv_color_hex(KEYS[dot].ink), 0);
     lv_obj_set_style_text_color(letter, lv_color_hex(skin->bg), LV_STATE_PRESSED);

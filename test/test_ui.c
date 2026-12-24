@@ -3206,7 +3206,8 @@ static void restore_answer(bool ok, bool backup_failed, Remote *found)
 {
     assert(last.kind == JOB_RESTORE && out);
     if (found) library->items[library->count++] = found;
-    reply((Answer){.kind = JOB_RESTORE, .ok = ok, .store = {.ok = ok, .backup_failed = backup_failed}});
+    StoreResult store = {.ok = ok, .backup_failed = backup_failed, .no_card = !ok && !backup_failed};
+    reply((Answer){.kind = JOB_RESTORE, .ok = ok, .store = store});
 }
 
 static void test_edit_restore(void)
@@ -3246,7 +3247,11 @@ static void test_edit_restore(void)
     key(K_ACTION);
     assert(says("Edit TV"));
     go_home();
-    assert(says("Vol") == false && says("TV"));   // still the same remote
+    assert(says("TV") && !says("Lamp"));
+    jobs = 0;
+    tap_slot(r, 0, "power");
+    assert(last.kind == JOB_SEND && last.remote == r);   // still the same remote
+    sent();
 }
 
 // The faces of the playback buttons, drawn like the play and pause the soundbar has.
@@ -3574,6 +3579,7 @@ static void test_short_lone_halves(void)
             lv_obj_get_coords(o, &cell);
             lv_obj_t *sign = find_image(o, icon(i == 1 || i == 3 ? ICON_PLUS_SIGN : ICON_MINUS_SIGN));
             assert(sign);
+            assert(lv_obj_get_child_count(o) >= 2);   // the quantity is drawn beside it
             lv_obj_get_coords(sign, &b);
             for (uint32_t c = 0; c < lv_obj_get_child_count(o); c++) {
                 lv_obj_t *other = lv_obj_get_child(o, (int32_t)c);
@@ -3587,9 +3593,6 @@ static void test_short_lone_halves(void)
         }
     }
 }
-
-// Like things(), with a coloured key's face left out.
-static int things_on(lv_obj_t *o) { return things(o); }
 
 static lv_obj_t *find_exact(lv_obj_t *from, const char *text);
 
@@ -3610,7 +3613,7 @@ static void test_named_faces(void)
     const int at[] = {2, 3, 9, 10};
     for (int i = 0; i < 4; i++) {
         lv_obj_t *o = named_tile(at[i]), *letter = find_exact(o, initials[i]);
-        assert(things_on(o) == 1 && letter && is_colour(lv_obj_get_child(o, 0), colours[i]));
+        assert(things(o) == 1 && letter && is_colour(lv_obj_get_child(o, 0), colours[i]));
     }
     // the choice is a ring here, not the blue fill
     key(K_RIGHT);
@@ -3635,6 +3638,7 @@ static void test_named_faces(void)
             lv_obj_t *o = named_tile(at[i]), *face = lv_obj_get_child(o, 0), *letter = find_exact(o, initials[i]);
             assert(contrast(lv_obj_get_style_text_color(letter, 0), lv_color_hex(fills[i])) >= 4.5);
             lv_obj_set_state(o, LV_STATE_CHECKED, true);
+            run(100);   // the key draws in as it is chosen
             int in = -lv_obj_get_style_transform_width(face, 0), ring = lv_obj_get_style_border_width(o, 0);
             double ring_to_glass = contrast(lv_obj_get_style_border_color(o, 0), lv_color_hex(skin->bg)),
                    glass_to_fill = contrast(lv_color_hex(skin->bg), lv_color_hex(fills[i]));
@@ -3645,6 +3649,7 @@ static void test_named_faces(void)
         lv_obj_get_coords(named_tile(2), &cell);
         // the pixel between the ring and the key is glass
         lv_obj_set_state(named_tile(2), LV_STATE_CHECKED, true);
+        run(100);
         lv_refr_now(NULL);
         assert((pixels[(cell.y1 + cell.y2) / 2][cell.x1 + 6] & 0xFFFFFF) == skin->bg);
     }
@@ -3942,7 +3947,7 @@ static void test_names_case(void)
 }
 
 // What the layout in typing.c relies on: where the keyboard has its rows and what it calls its keys.
-typedef struct { char text[512]; int row; } Keys;
+typedef struct { char text[512]; int row, left[5], right[5]; } Keys;
 
 static void note_key(void *context, const dk_item *item)
 {
@@ -3953,6 +3958,9 @@ static void note_key(void *context, const dk_item *item)
     size_t n = strlen(keys->text);
     if (row != keys->row) n += (size_t)sprintf(keys->text + n, "|"), keys->row = row;
     sprintf(keys->text + n, "%s ", item->label);
+    int from = item->x - item->width / 2, to = item->x + item->width / 2;
+    if (!keys->right[row] || from < keys->left[row]) keys->left[row] = from;
+    if (to > keys->right[row]) keys->right[row] = to;
 }
 
 static void test_keyboard_pinned(void)
@@ -3983,6 +3991,7 @@ static void test_keyboard_pinned(void)
         dk_draw(&kb, 0, NULL, note_key, &keys);
         if (strcmp(keys.text, layers[i].keys)) printf("layer %d is '%s'\n", (int)i, keys.text);
         assert(!strcmp(keys.text, layers[i].keys));
+        for (int row = 0; row < 5; row++) assert(abs(keys.left[row] + keys.right[row] - 410) <= 2);
     }
 }
 
@@ -4383,7 +4392,7 @@ static void test_tag_offer_full(void)
     for (int i = 0; i < REMOTES_MAX; i++) {
         char name[LABEL_MAX];
         snprintf(name, sizeof name, i ? "Remote %d" : "Living room television", i);
-        many[i] = make((Kind)(i % KIND_COUNT == OTHER ? TV : i % KIND_COUNT), name, "power");
+        many[i] = make((Kind)(i % KIND_COUNT == OTHER ? TV : i % KIND_COUNT), name, i % KIND_COUNT == LIGHTS ? "on" : "power");   // lights have no Power
     }
     boot(FINE, REMOTES_MAX, many);
     near(TAG_C);
@@ -4566,6 +4575,8 @@ static void copy_remote(void) { open_button_name(); tap_text("From another"); }
 static void copy_button(void) { copy_remote(); tap_text("Fan"); }
 static void tick_list(void) { add_kind(); tap_text("Mix"); type_keys("all"); tap_key("Done"); }
 static void teach_walk(void) { open_menu(); tap_row("Teach buttons"); }
+static void teach_copy(void) { teach_walk(); tap_text("Copy"); }
+static void teach_copy_keys(void) { teach_copy(); tap_text("Fan"); }
 static void teach_again(void) { open_one(); tap_text("Teach again"); }
 static void teach_pressed(void) { teach_walk(); press(3, false); }
 static void teach_save_out(void) { teach_again(); press(3, true); }
@@ -4589,6 +4600,7 @@ static const struct { const char *name; void (*reach)(void); Mood mood; } STATES
     {"restore result", restore_result, WAITS},    {"linked", link_shown, WAITS},
     {"choose a remote", copy_remote, NEVER},      {"choose its button", copy_button, NEVER},
     {"tick list", tick_list, NEVER},
+    {"teach: copy from", teach_copy, NEVER},      {"teach: its button", teach_copy_keys, NEVER},
     {"add: kind", add_kind, NEVER},       {"add: name", new_name, NEVER},
     {"teaching", teach_walk, NEVER},      {"teaching one", teach_again, NEVER},
     {"press again", teach_pressed, NEVER},        {"teach: saving", teach_save_out, NEVER},
@@ -5220,6 +5232,239 @@ static void test_move(void)
     assert(says("Aa"));
 }
 
+// ---- Points left over ----
+
+static bool pill_chosen(void) { return chosen("Copy"); }
+
+// Up from the top of the second page goes to the first, not to "Copy".
+static void test_up_from_page_two(void)
+{
+    Remote *amp = amp_remote();
+    add("TV", 1, &amp);
+    key(K_LEFT);   // round to the last button, on the second page
+    cancelled();
+    assert(says("Menu") && !pill_chosen());
+    for (int i = 0; i < 4 && says("Menu"); i++) {
+        key(K_UP);
+        cancelled();
+        assert(!pill_chosen());
+    }
+    assert(!says("Menu"));
+    go_home();
+    cancelled();
+}
+
+// The D-pad is off "Copy" again once the walk has moved on, also when there is nowhere to go.
+static void test_copy_focus_left_behind(void)
+{
+    Remote *two[] = {make(TV, "TV", NULL), amp_remote()};
+    boot(FINE, 2, two);
+    open_edit("TV");
+    tap_row("Teach buttons");
+    tap_taught(TV, "power");
+    key(K_UP);
+    assert(pill_chosen());
+    press(9, true);
+    saved(true);
+    run(500);
+    assert(says("Tap one to change it") && !says("Copy") && !says("Menu"));
+    key(K_ACTION);   // More, as ever
+    assert(says("Menu"));
+    go_home();
+}
+
+// A remote with nothing but copies still has its first taught button tried.
+static void test_copies_still_tried(void)
+{
+    Remote *amp = amp_remote();
+    Remote *tv = make(TV, "TV", "");
+    bool ok = remote_copy(tv, "vol_up", amp, 0);
+    assert(ok);
+    Remote *two[] = {tv, amp};
+    boot(FINE, 2, two);
+    open_edit("TV");
+    tap_row("Teach buttons");
+    press(1, true);
+    saved(true);
+    assert(says("Aim the top edge"));
+    tap_text("Not now");
+    cancelled();
+    go_home();
+}
+
+// Beside "Copy" the other button's name has less room.
+static void test_same_as_beside_copy(void)
+{
+    const char *name = "Kitchen radio 2";
+    lv_point_t size;
+    lv_text_get_size(&size, name, &kui_font_button, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    char whole[48];
+    snprintf(whole, sizeof whole, "Same as %s", name);
+    lv_point_t all;
+    lv_text_get_size(&all, whole, &kui_font_button, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    assert(size.x > 168 && all.x - (int)strlen(whole) <= 266);   // fits the whole bar after "Same as", not the part beside "Copy"
+    Remote *tv = make(TV, "TV", "");
+    Signal heard = nec(7);
+    char id[LABEL_MAX + 3];
+    snprintf(id, sizeof id, "x:%s", name);
+    bool ok = remote_set(tv, id, &heard, 1);
+    assert(ok);
+    Remote *two[] = {tv, amp_remote()};
+    boot(FINE, 2, two);
+    open_edit("TV");
+    tap_row("Teach buttons");
+    press(7, true);
+    assert(says("Same as a named one") && says("Copy"));
+    usable("teach_same_beside_copy");
+    go_home();
+    cancelled();
+}
+
+// A button's own screen has its whole name in the bar.
+static void test_long_title(void)
+{
+    static const char *const names[] = {"Living room lamp on off", "WWWWWWWWWWWWWWWWWWWWWWWW"};
+    for (int i = 0; i < 2; i++) {
+        char id[LABEL_MAX + 3];
+        snprintf(id, sizeof id, "x:%s", names[i]);
+        Remote *r = make(TV, "TV", "power");
+        learn(r, id, 1);
+        boot(FINE, 1, &r);
+        open_edit("TV");
+        tap_row("Named buttons");
+        tap_text(i ? "WWW" : "Living room");   // its tile may have cut the name
+        assert(says("Teach again"));
+        if (!i) assert(find_exact(lv_screen_active(), names[i]));
+        shot(i ? "long_title_wide" : "long_title");
+    }
+}
+
+// What a restore that failed says, in Edit and on Home.
+static void test_restore_trouble(void)
+{
+    static const struct { StoreResult store; const char *says, *shot; } cases[] = {
+        {{.no_card = true}, "No card found", "home_no_card"},
+        {{.backup_failed = true}, "Check SD card", "home_card_failed"},
+        {{0}, "Storage error", "home_flash_failed"},
+        {{.ok = true, .backup_failed = true}, "Check SD card", "home_card_unread"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        boot((StoreResult){.ok = true, .can_restore = true}, 0, NULL);
+        tap_text("Restore from SD");
+        reply((Answer){.kind = JOB_RESTORE, .ok = cases[i].store.ok, .store = cases[i].store});
+        assert(says(cases[i].says));
+        shot(cases[i].shot);
+
+        Remote *r = make(TV, "TV", "power");
+        boot(FINE, 1, &r);
+        open_edit("TV");
+        tap_row("Restore from SD");
+        reply((Answer){.kind = JOB_RESTORE, .ok = cases[i].store.ok, .store = cases[i].store});
+        assert(says(cases[i].says));
+        usable("edit_restore_trouble");
+    }
+    // sixteen is all there can be
+    Remote *full[REMOTES_MAX];
+    for (int i = 0; i < REMOTES_MAX; i++) full[i] = make(TV, "TV", "power");
+    boot(FINE, REMOTES_MAX, full);
+    open_edit("TV");
+    tap_row("Restore from SD");
+    reply((Answer){.kind = JOB_RESTORE, .ok = true, .store = {.ok = true, .can_restore = true}});
+    assert(says("16 remotes is the limit"));
+    shot("restore_limit");
+}
+
+// Copies keep their own count and their two signals, whatever the remote is then set to.
+static void test_copies_after(void)
+{
+    Remote *amp = make(SOUNDBAR, "Soundbar", "");
+    learn(amp, "vol_up", 2);
+    amp->sends = 3;
+    Remote *fan = make(FAN, "Fan", "power");
+    Remote *tv = make(TV, "TV", "mute");
+    bool ok = remote_copy(tv, "vol_up", amp, 0) && remote_copy(tv, "power", fan, 0);
+    assert(ok);
+    Remote *three[] = {tv, amp, fan};
+    boot(FINE, 3, three);
+    tap_text("TV");
+    const Button *copy = remote_button(tv, "vol_up");
+    for (int i = 0; i < 3; i++) {
+        tap_slot(tv, 0, "vol_up");
+        assert(last.signal == &copy->signal[i % 2] && last.sends == 3);
+        sent();
+    }
+    for (int now = 3; now >= 1; now -= 2) {
+        go_home();
+        answer(true);   // Home's sync
+        open_edit("TV");
+        tap_row("Send each press");
+        done(true);
+        assert(tv->sends == now);
+        go_home();
+        static const struct { const char *id; int sends; } own[] = {{"mute", 0}, {"vol_up", 3}, {"power", 1}};
+        for (int i = 0; i < 3; i++) {
+            tap_slot(tv, 0, own[i].id);
+            assert(last.kind == JOB_SEND && last.sends == (own[i].sends ? own[i].sends : now));
+            sent();
+        }
+    }
+}
+
+// A copy onto a remote that is not saved yet, when that save fails; and keys pressed while it is out.
+static void test_copy_to_unsaved(void)
+{
+    Remote *amp = amp_remote();
+    boot(FINE, 1, &amp);
+    tap_text("Add\nremote");
+    tap_text("Other");
+    type_keys("den");
+    tap_key("Done");
+    tap_text("From another");
+    tap_text("Soundbar");
+    tap_text("Volume up");
+    Remote *den = last.remote;
+    assert(last.kind == JOB_SAVE && den->count == 1);
+    key(K_BACK);   // nothing while it is being saved
+    key(K_ACTION);
+    assert(says("Saving...") && den->count == 1 && out);
+    done(false);
+    assert(says("Could not save") && !den->count && library->count == 1);
+    key(K_BACK);
+    key(K_BACK);
+    key(K_BACK);
+    key(K_BACK);
+    assert(field("Den") && library->count == 1);
+    go_home();
+    go_home();
+    assert(library->count == 1);
+}
+
+// A coloured key draws in under the finger as every key does, also inside the D-pad's ring.
+static void test_coloured_press(void)
+{
+    Remote *r = make(OTHER, "Projector", "x:Red x:Green");   // the first is the D-pad's choice
+    boot(FINE, 1, &r);
+    tap_text("Projector");
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *letter = find_exact(lv_screen_active(), i ? "G" : "R");
+        assert(letter);
+        lv_obj_t *tile = lv_obj_get_parent(letter), *face = lv_obj_get_child(tile, 0);
+        assert(lv_obj_has_state(tile, LV_STATE_CHECKED) == !i);
+        run(200);
+        int at_rest = lv_obj_get_style_transform_width(face, 0);
+        lv_area_t a;
+        lv_obj_get_coords(tile, &a);
+        touch((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, true);
+        run(20);
+        assert(lv_obj_get_style_transform_width(face, 0) == at_rest - 3);
+        assert(lv_obj_get_style_transform_height(face, 0) == at_rest - 3);
+        touch((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, false);
+        sent();
+        run(400);
+        assert(lv_obj_get_style_transform_width(face, 0) == at_rest);
+    }
+}
+
 // ---- Saving the screen: what the UI says about itself ----
 
 static void test_working(void)
@@ -5375,6 +5620,15 @@ int main(int argc, char **argv)
     test_mix_many();
     test_copy_taught();
     test_move();
+    test_up_from_page_two();
+    test_copy_focus_left_behind();
+    test_copies_still_tried();
+    test_same_as_beside_copy();
+    test_long_title();
+    test_restore_trouble();
+    test_copies_after();
+    test_copy_to_unsaved();
+    test_coloured_press();
 
     puts("UI tests passed");
     lv_deinit();
