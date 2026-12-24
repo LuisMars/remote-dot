@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Remote Dot</title>
+  <rect width="1024" height="1024" fill="#FFAC00"/>
+  <!-- infrared signal -->
+  <g fill="none" stroke="#141414" stroke-width="54" stroke-linecap="round">
+    <path d="M 362 190 Q 512 68 662 190"/>
+    <path d="M 432 270 Q 512 208 592 270"/>
+  </g>
+  <!-- remote body, running off the bottom edge -->
+  <rect x="290" y="326" width="444" height="820" rx="132" fill="#141414"/>
+  <!-- the blue and red buttons -->
+  <circle cx="429" cy="448" r="58" fill="#0A93CF"/>
+  <circle cx="595" cy="448" r="58" fill="#E03A48"/>
+  <!-- volume column -->
+  <rect x="397" y="540" width="230" height="410" rx="115" fill="#F2ECE2"/>
+  <g stroke="#141414" stroke-width="42" stroke-linecap="round">
+    <path d="M 458 647 H 566 M 512 593 V 701"/>
+    <path d="M 458 843 H 566"/>
+  </g>
+</svg>
