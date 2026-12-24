@@ -34,7 +34,6 @@ if(NOT DEFINED PROJECT_VER)
     set(PROJECT_VER "1.0.0")
 endif()
 
-list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../dot-keyboard/components/dot_keyboard")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 # The launcher tracks the app by this name. Keep it stable across updates.

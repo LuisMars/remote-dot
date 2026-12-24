@@ -26,11 +26,10 @@ Tap a remote's name to teach, add, rename or delete buttons. If a device misses 
 
 ## Build
 
-You need ESP-IDF 6.1.1 and [Dot Keyboard](https://github.com/LuisMars/dot-keyboard) in a folder beside this one.
+You need ESP-IDF 6.1.1. [Dot Keyboard](https://github.com/LuisMars/dot-keyboard) is included in `components/`.
 
 ```bash
 git clone https://github.com/LuisMars/remote-dot
-git clone https://github.com/LuisMars/dot-keyboard
 cd remote-dot
 source ~/esp/esp-idf-v6.1.1/export.sh
 idf.py build
