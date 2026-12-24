@@ -120,14 +120,7 @@ static int named(const Remote *r)
 }
 
 // What a button is called.
-static const char *label_of(const Remote *r, const char *id)
-{
-    if (is_named(id)) return id + 2;
-    const Layout *layout = &LAYOUTS[r->kind];
-    for (int i = 0; i < layout->count; i++)
-        if (is(layout->slots[i].id, id)) return layout->slots[i].label;
-    return id;
-}
+static const char *label_of(const Remote *r, const char *id) { return button_label(r->kind, id); }
 
 void edit_add_button(Remote *r, bool fresh, int index, bool from_menu, const char *name)
 {
@@ -150,14 +143,15 @@ void edit_new_remote(Remote *r)
 {
     e.remote = r;
     e.fresh = true;
+    e.mix = false;
     typing_start("Remote name", r->name);
     go(NAME_REMOTE);
 }
 
 void edit_new_mix(Remote *r)
 {
-    e.mix = true;
     edit_new_remote(r);
+    e.mix = true;
 }
 
 // The place of the button e.id among the named ones.
@@ -465,19 +459,6 @@ void edit_answer(const Answer *a)
 
 // ---- names ----
 
-// Whether another button has the name, or it is a name a button of the kind has from the start.
-static bool button_name_used(const Remote *r, const char *name, const char *own)
-{
-    for (int i = 0; i < r->count; i++) {
-        const char *id = r->buttons[i].id;
-        if (is_named(id) && !is(id, own) && !strcasecmp(id + 2, name)) return true;
-    }
-    const Layout *layout = &LAYOUTS[r->kind];
-    for (int i = 0; i < layout->count; i++)
-        if (!strcasecmp(layout->slots[i].label, name)) return true;
-    return false;
-}
-
 static bool remote_name_used(const char *name)
 {
     const Library *lib = screen_library();
@@ -493,7 +474,7 @@ static void named_ok(void)
     const char *own = e.state == RENAME_BUTTON ? e.id : "";
     if (!*name) {
         typing_error("Enter a name");
-    } else if (for_remote ? remote_name_used(name) : button_name_used(e.remote, name, own)) {
+    } else if (for_remote ? remote_name_used(name) : remote_name_taken(e.remote, name, own)) {
         typing_error("That name is used");
     } else if (e.state == NAME_REMOTE && e.mix) {
         snprintf(e.remote->name, sizeof e.remote->name, "%s", name);

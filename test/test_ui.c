@@ -4816,6 +4816,14 @@ static void test_mix(void)
            !strcmp(sofa->buttons[1].id, "x:Volume up") && sofa->order > three[2]->order);
     assert(sofa->buttons[0].sends == 1 && sofa->buttons[1].sends == 3 && says("Sofa"));
     shot("mix_two");
+    // the next remote of one's own is not a mix
+    go_home();
+    answer(true);   // Home's sync
+    tap_text("Add\n");
+    tap_text("Other");
+    type_keys("den");
+    tap_key("Done");
+    assert(says("From another") && !says("Tick buttons"));
 
     // one label twice: the second is told apart by its remote
     Remote *again[] = {make(TV, "TV", "power vol_up"), amp_remote(), make(FAN, "Fan", "power swing")};
