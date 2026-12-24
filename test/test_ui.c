@@ -355,9 +355,8 @@ static void check(const char *screen)
         }
         // the shape of a joined rocker is told from the glass; its small sign, cut in two, stays clear of the sign
         if (lv_obj_has_state(o, JOINED) && lv_obj_is_clickable(o)) {
-            lv_obj_t *shape = lv_obj_get_child(o, 0), *sign = lv_obj_get_child(o, 1), *small = lv_obj_get_child(o, 2);
-            // teaching leaves the small sign off a short rocker, and its wave may take that place
-            bool there = small && (lv_obj_check_type(small, &lv_image_class) || lv_obj_check_type(small, &lv_label_class));
+            lv_obj_t *shape = lv_obj_get_child(o, 0), *sign = lv_obj_get_child(o, 1), *small = small_sign(o);
+            bool there = small != NULL;   // teaching leaves it off while a half is lit
             double tone = contrast(lv_obj_get_style_bg_color(shape, 0), lv_color_hex(skin->bg));
             double need = lv_color_eq(lv_obj_get_style_bg_color(shape, 0), lv_color_hex(skin->quiet)) ? 1.095 : 1.175;
             CHECK(tone >= need, "rocker at %d,%d has a tone of %.3f", (int)a.x1, (int)a.y1, tone);
@@ -3388,12 +3387,6 @@ static void test_one_thing(void)
 
 static const Signal *signal_of(Remote *r, const char *id) { return &remote_button(r, id)->signal[0]; }
 
-static bool things_like(lv_obj_t *o, const char *id)
-{
-    bool alone;
-    return find_image(o, icon_for(id, "", &alone)) != NULL;
-}
-
 static void test_rockers(void)
 {
     Remote *r = make(TV, "TV", NULL);
@@ -3470,9 +3463,9 @@ static void test_rockers(void)
     lv_obj_get_coords(lv_obj_get_child(lit_half, 0), &first);
     lv_obj_get_coords(lv_obj_get_child(other, 0), &second);
     assert(!lv_memcmp(&first, &second, sizeof first));
-    // the prompt names the key, so a short rocker has no small sign; only the half being taught has a wave,
-    // in the free space under its sign
-    assert(!things_like(lit_half, "vol_up") && !things_like(other, "vol_down"));
+    // while a half is lit a short rocker has no small sign; only that half has a wave, in the free space
+    // under its sign
+    assert(!small_sign(lit_half) && !small_sign(other));
     assert(lv_obj_get_child_count(lit_half) == 3 && lv_obj_get_child_count(other) == 2);
     lv_area_t half, sign, wave;
     lv_obj_get_coords(lit_half, &half);
@@ -3480,14 +3473,23 @@ static void test_rockers(void)
     lv_obj_get_coords(lv_obj_get_child(lit_half, 2), &wave);
     int ink = (sign.y1 + sign.y2) / 2 + 19;   // where the + ends
     assert(wave.y1 >= ink && wave.y2 <= half.y2 && abs((wave.y1 - ink) - (half.y2 - wave.y2)) <= 2);
-    // once taught, its tint says so: no wave
-    press(1, true);
+    // two presses that match are drawn on that half for a moment
+    press(7, false);
+    press(7, false);
+    there = teach_spot(TV, "vol_up", &found);
+    assert(there && lv_obj_get_child_count(found.obj) == 3 && ink_rows("vol_up", skin->bg) >= 0);
+    lv_obj_get_coords(found.obj, &half);
+    lv_obj_get_coords(lv_obj_get_child(found.obj, 2), &wave);
+    assert(wave.y1 >= half.y1 && wave.y2 <= half.y2 && wave.y2 - wave.y1 >= 27);
+    usable("teach_rocker_echo");
+    capture("teach_rocker_echo");
     saved(true);
     run(600);
     tap_text("Not now");   // the first button's test
     run(20);
+    // once taught, its tint says so: no wave
     there = teach_spot(TV, "vol_up", &found);
-    assert(there && is_colour(lv_obj_get_child(found.obj, 0), skin->tint));
+    assert(there && is_colour(lv_obj_get_child(found.obj, 0), skin->tint) && !small_sign(found.obj));
     assert(lv_obj_get_child_count(found.obj) == 2);
     usable("teach_rocker_taught");
     capture("teach_rocker_taught");
@@ -3500,19 +3502,97 @@ static void test_rockers(void)
     assert(wave.y1 >= half.y1 && wave.y2 <= half.y2 - 44);
     usable("teach_rocker_minus");
     capture("teach_rocker_minus");
-    // a tall one too: with one half lit its small sign would be in two colours
+    press(9, true);
+    saved(true);
+    run(600);
+    // both taught and neither lit or waving: alike, so the small sign is back
+    there = teach_spot(TV, "vol_up", &found);
+    assert(there && small_sign(found.obj));
+    usable("teach_rocker_both");
+    capture("teach_rocker_both");
+
+    // two halves alike keep it, short or tall
+    add("TV", 0, NULL);
+    tap_taught(TV, "power");
+    cancelled();
+    there = teach_spot(TV, "vol_up", &found);
+    assert(there && small_sign(found.obj));
+    // a tall one keeps it when the halves differ too, wholly in the quieter one
     add("Fan", 0, NULL);
     there = teach_spot(FAN, "speed_up", &found);
-    assert(there && lv_obj_get_height(found.obj) > 130 && !things_like(found.obj, "speed_up"));
+    assert(there && lv_obj_get_height(found.obj) > 130 && !small_sign(found.obj));
+    lv_obj_get_coords(found.obj, &half);
+    there = teach_spot(FAN, "speed_down", &found);
+    assert(there && small_sign(found.obj));
+    lv_obj_get_coords(small_sign(found.obj), &sign);
+    assert(sign.y1 >= half.y2 + 1);
     usable("teach_rocker_tall");
     capture("teach_rocker_tall");
-    // while two halves alike keep it
     add("Soundbar", 0, NULL);
     there = teach_spot(SOUNDBAR, "bass_up", &found);
-    assert(there && find_label(found.obj, "Bass"));
+    assert(there && small_sign(found.obj) && find_label(found.obj, "Bass"));
 }
 
-// The i-th tile of the named buttons; the one that adds comes last.
+// A pressed half fills without drawing in, and nothing changes in the other one.
+static void test_pressed_half(void)
+{
+    Remote *r = make(TV, "TV", NULL);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    lv_obj_t *a = spot(r, 0, "vol_up").obj, *b = spot(r, 0, "vol_down").obj;
+    lv_area_t high, low;
+    lv_obj_get_coords(a, &high);
+    lv_obj_get_coords(b, &low);
+    lv_refr_now(NULL);
+    static uint32_t before[SCREEN_H][SCREEN_W];
+    lv_memcpy(before, pixels, sizeof before);
+    lv_obj_set_state(a, LV_STATE_PRESSED, true);
+    run(40);
+    lv_refr_now(NULL);
+    assert(!lv_obj_get_style_transform_width(a, 0) && !lv_obj_get_style_transform_height(a, 0));
+    for (int y = low.y1; y <= low.y2; y++)
+        for (int x = low.x1; x <= low.x2; x++) assert(pixels[y][x] == before[y][x]);
+    assert(pixels[high.y1 + 12][(high.x1 + high.x2) / 2] != before[high.y1 + 12][(high.x1 + high.x2) / 2]);
+    lv_obj_set_state(a, LV_STATE_PRESSED, false);
+}
+
+// Half a rocker by itself in little room: what it changes stays clear of its sign.
+static void test_short_lone_halves(void)
+{
+    static const Slot slots[] = {{"bass_down", "Bass down", true, false}, {"speed_up", "Speed up", true, false},
+                                 {"dimmer", "Dimmer", true, false},       {"ch_up", "Channel up", true, false}};
+    for (int high = 64; high <= 104; high += 40) {
+        boot(FINE, 0, NULL);
+        lv_obj_clean(lv_screen_active());
+        for (int i = 0; i < 4; i++) {
+            lv_obj_t *o = box(lv_screen_active(), 63 + i * 96, 150, 88, high);
+            fill(o, skin->tint, 28);
+            lv_obj_set_style_text_color(o, lv_color_hex(skin->tint_text), 0);
+            face(o, &slots[i]);
+            lv_obj_update_layout(o);
+            lv_area_t cell, a, b;
+            lv_obj_get_coords(o, &cell);
+            lv_obj_t *sign = find_image(o, icon(i == 1 || i == 3 ? ICON_PLUS_SIGN : ICON_MINUS_SIGN));
+            assert(sign);
+            lv_obj_get_coords(sign, &b);
+            for (uint32_t c = 0; c < lv_obj_get_child_count(o); c++) {
+                lv_obj_t *other = lv_obj_get_child(o, (int32_t)c);
+                if (other == sign) continue;
+                lv_obj_get_coords(other, &a);
+                // inside the key, and clear of the sign's 38 px of ink
+                int cx = (b.x1 + b.x2 + 1) / 2, cy = (b.y1 + b.y2 + 1) / 2;
+                assert(a.x1 >= cell.x1 && a.x2 <= cell.x2 && a.y1 >= cell.y1 && a.y2 <= cell.y2);
+                assert(a.x2 < cx - 19 || a.x1 > cx + 19 || a.y2 - 5 < cy - (i == 1 || i == 3 ? 19 : 5));
+            }
+        }
+    }
+}
+
+// Like things(), with a coloured key's face left out.
+static int things_on(lv_obj_t *o) { return things(o); }
+
+static lv_obj_t *find_exact(lv_obj_t *from, const char *text);
+
 static lv_obj_t *named_tile(int i) { return lv_obj_get_child(lv_obj_get_parent(lv_obj_get_parent(shown("Netflix", false))), i); }
 
 static void test_named_faces(void)
@@ -3524,16 +3604,53 @@ static void test_named_faces(void)
     bool alone;
     assert(things(named_tile(0)) == 1 && find_image(named_tile(0), icon_for("x:Power", "Power", &alone)));
     assert(things(named_tile(1)) == 1 && says("Netflix"));
-    // a coloured key is its colour and nothing else
+    // a coloured key is its colour with its initial, readable on it: colour is never the only signal
     const uint32_t colours[] = {skin->red, skin->blue, skin->green, skin->yellow};
+    const char *const initials[] = {"R", "B", "G", "Y"};
     const int at[] = {2, 3, 9, 10};
-    for (int i = 0; i < 4; i++)
-        assert(!things(named_tile(at[i])) && is_colour(named_tile(at[i]), colours[i]));
-    // so the choice is a ring here, not the blue fill
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *o = named_tile(at[i]), *letter = find_exact(o, initials[i]);
+        assert(things_on(o) == 1 && letter && is_colour(lv_obj_get_child(o, 0), colours[i]));
+    }
+    // the choice is a ring here, not the blue fill
     key(K_RIGHT);
     key(K_LEFT);
     assert(is_colour(named_tile(0), skin->key) && lv_obj_has_state(named_tile(0), LV_STATE_CHECKED) &&
            lv_obj_get_style_border_width(named_tile(0), 0) > 0);
+    // on a coloured key the ring stands off, with glass between, in every theme
+    key(K_RIGHT);
+    key(K_DOWN);
+    lv_obj_t *red = named_tile(2);
+    if (!lv_obj_has_state(red, LV_STATE_CHECKED)) key(K_LEFT);
+    assert(lv_obj_has_state(red, LV_STATE_CHECKED));
+    lv_area_t cell;
+    lv_obj_get_coords(red, &cell);
+    const Skin *mine = skin;
+    for (int theme = 0; theme < SKIN_COUNT; theme++) {
+        skin_use(theme);
+        screen_changed();
+        run(20);
+        for (int i = 0; i < 4; i++) {
+            const uint32_t fills[] = {skin->red, skin->blue, skin->green, skin->yellow};
+            lv_obj_t *o = named_tile(at[i]), *face = lv_obj_get_child(o, 0), *letter = find_exact(o, initials[i]);
+            assert(contrast(lv_obj_get_style_text_color(letter, 0), lv_color_hex(fills[i])) >= 4.5);
+            lv_obj_set_state(o, LV_STATE_CHECKED, true);
+            int in = -lv_obj_get_style_transform_width(face, 0), ring = lv_obj_get_style_border_width(o, 0);
+            double ring_to_glass = contrast(lv_obj_get_style_border_color(o, 0), lv_color_hex(skin->bg)),
+                   glass_to_fill = contrast(lv_color_hex(skin->bg), lv_color_hex(fills[i]));
+            if (ring_to_glass < 3) printf("%s %s: ring %.2f fill %.2f\n", skin->name, initials[i], ring_to_glass, glass_to_fill);
+            assert(ring >= 4 && in - ring >= 3 && lv_obj_get_style_bg_opa(o, 0) == LV_OPA_TRANSP && ring_to_glass >= 3);
+        }
+        lv_refr_now(NULL);
+        lv_obj_get_coords(named_tile(2), &cell);
+        // the pixel between the ring and the key is glass
+        lv_obj_set_state(named_tile(2), LV_STATE_CHECKED, true);
+        lv_refr_now(NULL);
+        assert((pixels[(cell.y1 + cell.y2) / 2][cell.x1 + 6] & 0xFFFFFF) == skin->bg);
+    }
+    skin_use((int)(mine - SKINS));
+    screen_changed();
+    run(20);
     // two that would look alike both say their names; volume up and down differ by their sign
     assert(says("Subtitles") && says("CC"));
     assert(things(named_tile(6)) == 2 && find_image(named_tile(6), icon(ICON_PLUS_SIGN)) && !says("Volume"));
@@ -5174,6 +5291,8 @@ int main(int argc, char **argv)
     test_icon_sources();
     test_one_thing();
     test_rockers();
+    test_pressed_half();
+    test_short_lone_halves();
     test_named_faces();
     test_polish();
     test_skins();

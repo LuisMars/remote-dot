@@ -102,13 +102,38 @@ static const lv_image_dsc_t *picture_of(const Remote *r, const char *id)
     return source;
 }
 
+#define RING_ROOM 9   // the ring and the glass between it and a coloured key
+
+// A coloured key: the colour and its initial, for colour is never the only signal. The face is its own box,
+// so that it can draw in under the D-pad's ring and leave glass between them; nothing moves.
+static void coloured_key(lv_obj_t *o, Dot dot)
+{
+    bool dark = skin - SKINS < 5;
+    const struct { uint32_t fill, ink; const char *initial; } KEYS[] = {
+        [DOT_RED] = {skin->red, skin->mark_text, "R"},
+        [DOT_GREEN] = {skin->green, dark ? skin->bg : skin->mark_text, "G"},
+        [DOT_YELLOW] = {skin->yellow, dark ? skin->bg : skin->text, "Y"},
+        [DOT_BLUE] = {skin->blue, skin->mark_text, "B"},
+    };
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_STATE_PRESSED);
+    lv_obj_t *key = box(o, 0, 0, lv_obj_get_style_width(o, 0), lv_obj_get_style_height(o, 0));
+    lv_obj_center(key);
+    fill(key, KEYS[dot].fill, PLACED_RADIUS);
+    lv_obj_set_style_bg_color(key, lv_color_hex(skin->text), LV_STATE_PRESSED);
+    lv_obj_set_style_transform_width(key, -RING_ROOM, LV_STATE_CHECKED);
+    lv_obj_set_style_transform_height(key, -RING_ROOM, LV_STATE_CHECKED);
+    lv_obj_t *letter = text(o, KEYS[dot].initial, &kui_font_title, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_color(letter, lv_color_hex(KEYS[dot].ink), 0);
+    lv_obj_set_style_text_color(letter, lv_color_hex(skin->bg), LV_STATE_PRESSED);
+    lv_obj_center(letter);
+}
+
 void named_key(lv_obj_t *o, const Remote *r, const char *id, int width)
 {
-    const uint32_t COLOURS[] = {[DOT_RED] = skin->red, [DOT_GREEN] = skin->green, [DOT_YELLOW] = skin->yellow,
-                                [DOT_BLUE] = skin->blue};
     Dot dot = icon_dot(id + 2);
-    if (dot != DOT_NONE) {   // a coloured key is its colour
-        lv_obj_set_style_bg_color(o, lv_color_hex(COLOURS[dot]), 0);
+    if (dot != DOT_NONE) {
+        coloured_key(o, dot);
         return;
     }
     const lv_image_dsc_t *source = picture_of(r, id);
@@ -148,6 +173,7 @@ static lv_obj_t *middle(lv_obj_t *o, const char *id)
 
 #define SIGN_FROM_END 40   // the middle of a joined rocker's + or -, from the end it is at
 #define PILL          44
+static char SMALL_SIGN;   // tags what a rocker changes, on each half
 
 void rocker_half(lv_obj_t *o, const Placed *mine, const Placed *other)
 {
@@ -174,7 +200,18 @@ void rocker_half(lv_obj_t *o, const Placed *mine, const Placed *other)
     rocker(mine->slot->id, &alone);   // alone: whether this half is the + one
     offset(icon_on(o, icon(alone ? ICON_PLUS_SIGN : ICON_MINUS_SIGN)), 0,
            (up ? SIGN_FROM_END : high - SIGN_FROM_END) - high / 2);
-    offset(middle(o, mine->slot->id), 0, (top + bottom) / 2 - from - high / 2);
+    lv_obj_t *small = middle(o, mine->slot->id);
+    lv_obj_set_user_data(small, &SMALL_SIGN);
+    offset(small, 0, (top + bottom) / 2 - from - high / 2);
+}
+
+lv_obj_t *small_sign(lv_obj_t *half)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(half); i++) {
+        lv_obj_t *o = lv_obj_get_child(half, (int32_t)i);
+        if (lv_obj_get_user_data(o) == &SMALL_SIGN) return o;
+    }
+    return NULL;
 }
 
 const Placed *other_half(const Placed *p, int n, const Placed *mine)

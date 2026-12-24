@@ -33,10 +33,12 @@ void put_word(lv_obj_t *o, const char *s, const lv_font_t *font);
 void more_face(lv_obj_t *o);   // for the button that opens the next page
 // A button by its name, in at most two lines: where the name is what matters, as in lists.
 void named_face(lv_obj_t *o, const char *name, int width);
-// The same button on its remote: a colour, a well-known icon, or else the name.
+// The same button on its remote: a colour and its initial, a well-known icon, or else the name.
 void named_key(lv_obj_t *o, const Remote *r, const char *id, int width);
 // The quantity a rocker changes, or NULL; up is its top half.
 const char *rocker(const char *id, bool *up);
+// The sign between + and - on a half of a joined rocker, or NULL.
+lv_obj_t *small_sign(lv_obj_t *half);
 // A rocker's other half on the page, or NULL.
 const Placed *other_half(const Placed *p, int n, const Placed *mine);
 // Makes the button o, already at mine, one half of a rocker drawn as one shape with the other.
