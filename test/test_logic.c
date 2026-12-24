@@ -474,6 +474,8 @@ static void test_buttons(void)
 }
 
 // On the 502 x 410 canvas and inside the arcs of its 114 px corners.
+#define GRID_ROWS 3
+
 static bool in_glass(int x, int y)
 {
     if (x < 0 || x > 502 || y < 0 || y > 410) return false;
@@ -497,26 +499,62 @@ static bool spaced(const Placed *a, const Placed *b)
            a->y + a->h + 8 <= b->y || b->y + b->h + 8 <= a->y;
 }
 
+// What a placed button is to a rocker. ROCKER tells which pair, from 1.
+enum { LEFT_SIDE = 1, RIGHT_SIDE = 2, PLUS = 4, MINUS = 8, ROCKER = 16 };
+
+// Worked out once for each slot: the checks ask millions of times.
+static int role(const Placed *p)
+{
+    static const char *const ids[5][2] = {{"vol_up", "vol_down"}, {"speed_up", "speed_down"},
+                                          {"brighter", "dimmer"}, {"ch_up", "ch_down"}, {"bass_up", "bass_down"}};
+    static struct { const Slot *slot; int role; } known[64];
+    if (!p->slot) return 0;
+    size_t at = 0;
+    for (; known[at].slot; at++)
+        if (known[at].slot == p->slot) return known[at].role;
+    known[at].slot = p->slot;
+    for (int pair = 0; pair < 5; pair++)
+        for (int half = 0; half < 2; half++)
+            if (!strcmp(p->slot->id, ids[pair][half]))
+                known[at].role = (pair < 3 ? LEFT_SIDE : RIGHT_SIDE) | (half ? MINUS : PLUS) | ROCKER * (pair + 1);
+    return known[at].role;
+}
+
+static bool in_rocker(const Placed *p) { return role(p) != 0; }
+
+// Volume, speed and brightness are left of everything else and channel and bass right of it, each with
+// its plus above its minus.
+static void check_rockers(const Placed *p, int n)
+{
+    for (int i = 0; i < n; i++) {
+        int a = role(&p[i]);
+        for (int j = 0; a && j < n; j++) {
+            int b = role(&p[j]);
+            if (a & LEFT_SIDE && !(b & LEFT_SIDE)) assert(p[i].x + p[i].w < p[j].x);
+            if (a & RIGHT_SIDE && !(b & RIGHT_SIDE)) assert(p[j].x + p[j].w < p[i].x);
+            // the two halves of one rocker share a column, plus above minus
+            if (a / ROCKER == b / ROCKER) assert(p[i].x == p[j].x);
+            if (a / ROCKER == b / ROCKER && a & PLUS && b & MINUS) assert(p[i].y + p[i].h < p[j].y);
+        }
+    }
+}
+
 // Big enough to touch, below the title, on the glass and apart from the others and the arrow.
 static void check_page(const Placed *p, int n)
 {
     assert(inside(&ARROW));
     for (int i = 0; i < n; i++) {
         const Placed *a = &p[i];
+        // up to 148 high, not the 140 of portrait: half a rocker fills half the height of the content
         assert(a->w >= 88 && a->h >= 88 && a->w <= 304 && a->h <= 148);
-        assert(a->y >= 92 && a->y + a->h <= 396);
+        assert(a->y >= 96 && a->y + a->h <= 396);
         assert(inside(a) && spaced(a, &ARROW));
         for (int j = 0; j < i; j++) assert(spaced(a, &p[j]));
+        // only a button with no other in its row is wider than 190; the rockers are columns, not rows
+        for (int j = 0; a->w > 190 && j < n; j++)
+            assert(j == i || in_rocker(&p[j]) || a->y + a->h <= p[j].y || p[j].y + p[j].h <= a->y);
     }
-}
-
-static bool in_rocker(const Placed *p)
-{
-    static const char *const ids[] = {"vol_up", "vol_down", "ch_up", "ch_down", "bass_up", "bass_down",
-                                      "speed_up", "speed_down", "brighter", "dimmer"};
-    for (size_t i = 0; p->slot && i < sizeof ids / sizeof ids[0]; i++)
-        if (!strcmp(p->slot->id, ids[i])) return true;
-    return false;
+    check_rockers(p, n);
 }
 
 // Makes r a remote with the slots in mask, and one named button if extra. Signals stay empty.
@@ -567,6 +605,21 @@ static void test_slots(void)
     }
 }
 
+// Whether a TV's buttons fit one page of 4 columns by 3 rows.
+static bool tv_fits(unsigned mask, bool extra)
+{
+    int rockers = !!(mask & mask_of(TV, "vol_up vol_down")) + !!(mask & mask_of(TV, "ch_up ch_down"));
+    int arrows = __builtin_popcount(mask & mask_of(TV, "up left ok right down"));
+    int beside = __builtin_popcount(mask & mask_of(TV, "power input mute"));
+    int corners = __builtin_popcount(mask & mask_of(TV, "back home menu")) + extra;   // More is one
+    // without a cross, every button is a cell in the columns the rockers leave, three at most
+    int columns = rockers ? 4 - rockers : 3;
+    if (arrows < 2) return beside + corners + arrows <= GRID_ROWS * columns;
+    // the cross is 3 wide, or 1 when nothing is to its sides
+    if (!rockers || (!corners && !(mask & mask_of(TV, "left right")))) return true;
+    return rockers == 1 && beside + corners <= 4;   // its corners take the rest
+}
+
 // Every set of learned buttons of every kind, with and without a named one.
 static void test_layouts(void)
 {
@@ -578,6 +631,8 @@ static void test_layouts(void)
                 learn(&made, (Kind)k, mask, extra);
                 int pages = layout_pages(&made);
                 assert(mask ? pages == 1 || pages == 2 : pages == 0);
+                // page 2 only for buttons that do not fit
+                if (k == TV && mask) assert(pages == (tv_fits(mask, extra) ? 1 : 2));
                 unsigned seen = 0;
                 for (int page = 0; page < pages; page++) {
                     int n = layout_place(&made, page, p);
@@ -716,6 +771,25 @@ static void test_arrangement(void)
         if (named[i].kind == LIGHTS)
             assert(AT("warmer")->w >= 120 && AT("cooler")->w >= 120 && AT("brighter")->w >= 120);
     }
+
+    // rows that are not neighbours still share: everything stays on one page
+    static const struct { const char *ids; bool extra; } tight[] = {
+        {"vol_up vol_down ch_up ch_down power back home mute menu", true},
+        {"vol_up vol_down ch_up ch_down power back home mute menu up", false},
+    };
+    for (size_t i = 0; i < sizeof tight / sizeof tight[0]; i++) {
+        learn(&made, TV, mask_of(TV, tight[i].ids), tight[i].extra);
+        assert(layout_pages(&made) == 1);
+        n = layout_place(&made, 0, p);
+        assert(n == 10);
+        LEFT_OF("power", "mute"); SAME_Y("power", "mute"); SAME_Y("back", "home"); ABOVE("back", "menu");
+    }
+
+    // beside one rocker, what has no column of its own goes in the free corners of the cross
+    n = page_of(TV, "vol_up vol_down power input up down left right ok", 0,
+                "vol_up vol_down power input up down left right ok", p);
+    assert(layout_pages(&made) == 1);
+    LEFT_OF("power", "up"); LEFT_OF("up", "input"); SAME_Y("power", "up"); SAME_Y("input", "up");
 
     // the order in which buttons were learned does not move them
     learn(&made, TV, mask_of(TV, TV_ALL), true);

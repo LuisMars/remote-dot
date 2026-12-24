@@ -54,6 +54,7 @@ const Layout LAYOUTS[KIND_COUNT] = {
 #define GAP        8
 #define MAX_W    170   // one column of several
 #define LONE_W   190   // the only column
+#define SHARED_W 190   // a button with another beside it in its row
 #define WIDE_W   304   // a button with a row to itself
 #define PAD_W    112
 #define PAD_H    112
@@ -163,6 +164,35 @@ static int cross_columns(const Page *page)
     return 1;
 }
 
+// Joins the lowest two neighbouring rows that fit in one.
+static bool join_rows(Page *page, int room)
+{
+    for (int row = page->rows - 2; row >= 0; row--) {
+        if (page->len[row] + page->len[row + 1] > room) continue;
+        for (int i = 0; i < page->len[row + 1]; i++) page->cell[row][page->len[row]++] = page->cell[row + 1][i];
+        for (int next = row + 1; next < page->rows - 1; next++) {
+            memcpy(page->cell[next], page->cell[next + 1], sizeof page->cell[0]);
+            page->len[next] = page->len[next + 1];
+        }
+        page->rows--;
+        return true;
+    }
+    return false;
+}
+
+// Moves the first cell of the lowest row of two or more up to the highest row with a free place, which
+// keeps the order of the rows and leaves More last.
+static bool fill_place(Page *page, int room)
+{
+    int to = 0, from = page->rows - 1;
+    while (to < page->rows && page->len[to] >= room) to++;
+    while (from > to && page->len[from] < 2) from--;
+    if (from <= to) return false;
+    page->cell[to][page->len[to]++] = page->cell[from][0];
+    memmove(page->cell[from], page->cell[from] + 1, (size_t)--page->len[from] * sizeof page->cell[0][0]);
+    return true;
+}
+
 // Sorts the learned buttons of the groups in mask into columns, cross and rows, adds More, and reports
 // whether they fit at the smallest size.
 static bool arrange(const Learned *have, unsigned mask, bool more, Page *page)
@@ -209,6 +239,15 @@ static bool arrange(const Learned *have, unsigned mask, bool more, Page *page)
                 page->pad[cell->row][cell->col] = s;
             }
         if (more) page->pad[2][2] = &MORE;
+        // no column left for the others: they take the corners the cross has free
+        if (page->others && columns + cross_columns(page) + 1 > GRID_COLS) {
+            int placed = 0;
+            for (int row = 0; row < 3; row += 2)
+                for (int col = 0; col < 3; col += 2)
+                    if (!page->pad[row][col] && placed < page->others) page->pad[row][col] = page->other[placed++];
+            if (placed < page->others) return false;
+            page->others = 0;
+        }
         return page->others <= GRID_ROWS && columns + cross_columns(page) + (page->others > 0) <= GRID_COLS;
     }
 
@@ -222,16 +261,8 @@ static bool arrange(const Learned *have, unsigned mask, bool more, Page *page)
             page->len[page->rows++] = 1;
         }
     }
-    // too many rows: join neighbours that fit in one, from the bottom
-    for (int row = page->rows - 2; row >= 0 && page->rows > GRID_ROWS; row--) {
-        if (page->len[row] + page->len[row + 1] > room) continue;
-        for (int i = 0; i < page->len[row + 1]; i++) page->cell[row][page->len[row]++] = page->cell[row + 1][i];
-        for (int next = row + 1; next < page->rows - 1; next++) {
-            memcpy(page->cell[next], page->cell[next + 1], sizeof page->cell[0]);
-            page->len[next] = page->len[next + 1];
-        }
-        page->rows--;
-    }
+    // too many rows: join neighbours; when none fit, an earlier free place takes a later cell
+    while (page->rows > GRID_ROWS && (join_rows(page, room) || fill_place(page, room))) {}
     for (int row = 0; row < page->rows; row++)
         if (page->len[row] > room) return false;
     return page->rows <= GRID_ROWS;
@@ -364,8 +395,8 @@ int layout_place(const Remote *r, int want, Placed out[PLACED_MAX])
     for (int row = 0; row < page.rows && !page.cross; row++) {
         int n = page.len[row];
         int top = y + row * (block + GAP) / rows, tall = y + (row + 1) * (block + GAP) / rows - GAP - top;
-        int each = (width - (n - 1) * GAP) / n;
-        int left = x;
+        int each = least((width - (n - 1) * GAP) / n, SHARED_W);
+        int left = x + (width - n * each - (n - 1) * GAP) / 2;
         if (n == 1) {
             each = least(width, WIDE_W);
             left = x + (width - each) / 2;
