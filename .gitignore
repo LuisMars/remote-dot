@@ -1,0 +1,23 @@
+# ESP-IDF and desktop build products
+/build/
+/build-*/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+__pycache__/
+*.pyc
+
+# Private workspace files, dumps and actual device screenshots
+.env
+.env.*
+*.log
+*.bin
+*.elf
+*.map
+usb_*.png
+core
+core.*
+
+# Local store submission notes and simulator exports
+/marketplace/
+
