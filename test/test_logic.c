@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "ir_signal.h"
+#include "motion.h"
 #include "kode.h"
 #include "remote.h"
 #include "chime.h"
@@ -412,6 +414,108 @@ static void test_damaged(void)
         snprintf(text + len, sizeof text - len, "end\n");
         assert(text_ok(text) == (n == 48));
     }
+}
+
+static void test_flip_files(void)
+{
+    static char text[1024];
+    // a file of the version before: flip off, and written as it was
+    assert(text_ok(HEAD VOL "end\n") && !got.flip_mute);
+    assert(remote_format(&got, text, sizeof text) && !strcmp(text, HEAD VOL "end\n"));
+
+    assert(text_ok(HEAD "flip 0\n" VOL "end\n") && !got.flip_mute);
+    assert(remote_format(&got, text, sizeof text) && !strcmp(text, HEAD VOL "end\n"));
+    assert(text_ok(HEAD "flip 1\n" VOL "end\n") && got.flip_mute);
+    assert(remote_format(&got, text, sizeof text) && !strcmp(text, HEAD "flip 1\n" VOL "end\n"));
+    static const char *const flips[] = {"flip 2\n", "flip \n", "flip 01\n", "flip 1 \n", "flip\n", "flip 1\nflip 1\n"};
+    for (size_t i = 0; i < sizeof flips / sizeof flips[0]; i++) {
+        snprintf(text, sizeof text, "%s%s" VOL "end\n", HEAD, flips[i]);
+        assert(!text_ok(text));
+    }
+
+    assert(!text_ok(HEAD VOL "flip 1\nend\n"));
+}
+
+// Samples every 100 ms from *now for ms; returns what was said, which is at most one thing.
+static Motion hold(MotionState *m, uint32_t *now, uint32_t ms, float x, float y, float z)
+{
+    Motion said = MOTION_NONE;
+    for (uint32_t t = 0; t < ms; t += 100) {
+        *now += 100;
+        Motion got_now = motion_feed(m, x, y, z, *now);
+        if (got_now) {
+            assert(!said);
+            said = got_now;
+        }
+    }
+    return said;
+}
+
+static void test_motion(void)
+{
+    MotionState m = {0};
+    uint32_t now = 1000;
+    // face up and at rest
+    assert(!hold(&m, &now, 2000, 0, 0, 1) && !m.face_down);
+    // 500 ms face down, and no less
+    assert(!motion_feed(&m, 0, 0, -1, now += 100));
+    assert(!motion_feed(&m, 0, 0, -1, now + 490));
+    assert(motion_feed(&m, 0, 0, -1, now += 500) == MOTION_FACE_DOWN && m.face_down);
+    assert(!hold(&m, &now, 2000, 0, 0, -1));
+    // back: over -0.3 g for 300 ms
+    assert(!hold(&m, &now, 2000, 0, .95f, -.31f));
+    assert(!motion_feed(&m, 0, .95f, -.29f, now += 100));
+    assert(!motion_feed(&m, 0, .95f, -.29f, now + 290));
+    assert(motion_feed(&m, 0, .95f, -.29f, now += 300) == MOTION_FACE_UP && !m.face_down);
+
+    // just not enough of the face, or of one g
+    static const struct { float x, z; bool down; } poses[] = {
+        {.6f, -.79f, false}, {.58f, -.81f, true}, {0, -1.16f, false}, {0, -1.14f, true},
+        {0, -.84f, false}, {0, -.86f, true}, {0, 1, false},
+    };
+    for (size_t i = 0; i < sizeof poses / sizeof poses[0]; i++) {
+        m = (MotionState){0};
+        hold(&m, &now, 1000, 0, 0, 1);
+        hold(&m, &now, 1000, poses[i].x, 0, poses[i].z);
+        assert(m.face_down == poses[i].down);
+    }
+
+    // a shake, a knock and a slow turn lay it on no face
+    m = (MotionState){0};
+    hold(&m, &now, 1000, 0, 0, 1);
+    for (int i = 0; i < 40; i++) {
+        Motion said = motion_feed(&m, 0, 0, i / 3 % 2 ? -1 : 1, now += 100);
+        assert(said != MOTION_FACE_DOWN);
+    }
+    m = (MotionState){0};
+    hold(&m, &now, 1000, 0, 0, 1);
+    assert(hold(&m, &now, 400, 0, 0, -1) != MOTION_FACE_DOWN && hold(&m, &now, 1000, 0, 0, 1) != MOTION_FACE_DOWN);
+    m = (MotionState){0};
+    for (int deg = 0; deg <= 360; deg += 6) {   // 60 degrees a second: under -0.8 g for under a second...
+        float z = (float)cos(deg * 3.14159265 / 180), y = (float)sin(deg * 3.14159265 / 180);
+        if (deg < 144 || deg > 216) assert(motion_feed(&m, 0, y, z, now += 100) != MOTION_FACE_DOWN);
+        else motion_feed(&m, 0, y, z, now += 20);   // ...and passing straight through the bottom
+    }
+    assert(!m.face_down);
+
+    // starting face down says nothing, and neither does staying there
+    m = (MotionState){0};
+    assert(!hold(&m, &now, 5000, 0, 0, -1) && m.face_down);
+
+    // picked up: a change of more than .15 g after 3 s of stillness
+    m = (MotionState){0};
+    assert(!motion_feed(&m, 0, 0, 1, now));
+    assert(!motion_feed(&m, .14f, 0, 1, now += 4000));
+    assert(motion_feed(&m, .16f, 0, 1, now += 100) == MOTION_PICKED_UP);
+    // only once: it has to rest again
+    assert(!motion_feed(&m, .5f, 0, 1, now += 100));
+    assert(!motion_feed(&m, .1f, 0, 1, now += 2990));
+    assert(!motion_feed(&m, .1f, 0, 1, now += 2990));
+    assert(motion_feed(&m, .5f, 0, 1, now += 100) == MOTION_PICKED_UP);
+    // the millisecond clock wraps
+    m = (MotionState){0};
+    now = UINT32_MAX - 200;
+    assert(!hold(&m, &now, 100, 0, 0, 1) && hold(&m, &now, 800, 0, 0, -1) == MOTION_FACE_DOWN);
 }
 
 static void test_hostile(void)
@@ -1531,6 +1635,8 @@ int main(void)
     test_files();
     test_damaged();
     test_hostile();
+    test_flip_files();
+    test_motion();
     test_buttons();
     test_slots();
     test_layouts();

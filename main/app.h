@@ -3,6 +3,7 @@
 // Everything slow is a Job for a worker task.
 #pragma once
 
+#include "motion.h"
 #include "store.h"
 
 // The logical canvas. The Dot is used turned on its side, so its IR window points away from the user.
@@ -32,4 +33,6 @@ void ui_start(void);
 void ui_tick(void);
 void ui_key(Key key, bool pressed);
 void ui_answer(const Answer *answer);
+void ui_motion(Motion what);   // the Dot was laid on its face or turned back
+bool ui_wants_motion(void);    // whether the accelerometer is worth reading
 void ui_skin(int index);    // in use at once, and stored when the worker is free

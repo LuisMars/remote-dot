@@ -26,7 +26,7 @@ cmake --build build-sim/lv --parallel 4 | tail -1
 kui=managed_components/kodediy__kui
 common=(-std=c11 -g -O1 -Wall -Wextra -Werror -I main -I "$lv" -I "$kui/core/include" -I "$kui/multitap/include"
         -I components/dot_keyboard/include "${flags[@]}"
-        main/ir_signal.c main/remote.c main/ui.c main/teach.c main/faces.c main/icons.c main/skin.c main/typing.c main/edit.c
+        main/ir_signal.c main/remote.c main/ui.c main/teach.c main/faces.c main/icons.c main/skin.c main/typing.c main/edit.c main/motion.c
         components/dot_keyboard/dot_keyboard.c components/dot_keyboard/words.c
         "$kui"/multitap/src/kui_multitap.c
         "$fonts"/kui_font_{title,name,button,digits_26,digits_28,digits_34}.c)

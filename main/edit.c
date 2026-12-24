@@ -19,7 +19,7 @@
 #define TILE_H  96
 
 // The rows of Edit, from the top, then what else can be tapped. A button in a list is B_FIRST and its index.
-enum { R_TEACH, R_ADD, R_NAMED, R_RENAME, R_SENDS, R_PICK, R_RESTORE, R_DELETE, ROWS };
+enum { R_TEACH, R_ADD, R_NAMED, R_RENAME, R_SENDS, R_FLIP, R_PICK, R_RESTORE, R_DELETE, ROWS };
 enum { E_BACK = ROWS, E_OK, E_CANCEL, E_DELETE, E_AGAIN, E_RENAME, E_REMOVE, E_RETRY, B_FIRST };
 
 typedef enum {
@@ -27,7 +27,7 @@ typedef enum {
     NAMED, ONE, PICK, CONFIRM, BUSY, FAILED, RESULT
 } State;
 
-typedef enum { OP_RENAME, OP_RENAME_BUTTON, OP_SENDS, OP_DELETE_BUTTON, OP_DELETE, OP_RESTORE } Op;
+typedef enum { OP_RENAME, OP_RENAME_BUTTON, OP_SENDS, OP_FLIP, OP_DELETE_BUTTON, OP_DELETE, OP_RESTORE } Op;
 
 static struct {
     State state;
@@ -157,6 +157,7 @@ static void run(void)
         break;
     }
     case OP_SENDS: r->sends = r->sends == 1 ? 3 : 1; break;
+    case OP_FLIP: r->flip_mute = !r->flip_mute; break;
     case OP_DELETE_BUTTON:
         e.at = find_button(e.id);
         e.removed = r->buttons[e.at];
@@ -189,6 +190,7 @@ static void undo(void)
         snprintf(b->id, sizeof b->id, "%s", e.old);
         snprintf(e.id, sizeof e.id, "%s", e.old);
     } else if (e.op == OP_SENDS) r->sends = r->sends == 1 ? 3 : 1;
+    else if (e.op == OP_FLIP) r->flip_mute = !r->flip_mute;
     else if (e.op == OP_DELETE_BUTTON) {   // back where it was, which is where the page shows it
         memmove(&r->buttons[e.at + 1], &r->buttons[e.at], (size_t)(r->count - e.at) * sizeof r->buttons[0]);
         r->buttons[e.at] = e.removed;
@@ -377,6 +379,7 @@ static void menu_tap(int what)
         go(RENAME_REMOTE);
         break;
     case R_SENDS: change(OP_SENDS); break;
+    case R_FLIP: change(OP_FLIP); break;
     case R_RESTORE: change(OP_RESTORE); break;
     case R_DELETE:
         *e.id = 0;
@@ -437,6 +440,7 @@ static bool shown(int row)
 {
     if (row == R_TEACH) return LAYOUTS[e.remote->kind].count > 0;
     if (row == R_NAMED) return named(e.remote) > 0;
+    if (row == R_FLIP) return remote_button(e.remote, "mute") != NULL;
     return row != R_PICK || e.remote->count > 0;
 }
 
@@ -544,6 +548,16 @@ static lv_obj_t *row(lv_obj_t *column, int what, Icon which, const char *word, i
     return o;
 }
 
+// A row that says how something is set, with what that means under it.
+static void setting(lv_obj_t *o, const char *says, const char *means)
+{
+    lv_obj_align(text(o, says, &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -16);
+    lv_obj_t *hint = text(o, means, &kui_font_button, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_color(hint, lv_color_hex(skin->key_muted), 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(skin->pushed_text), LV_STATE_PRESSED);
+    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 18);
+}
+
 static void scroll(lv_obj_t *column, int y, lv_obj_t *chosen)
 {
     lv_obj_update_layout(column);
@@ -574,13 +588,12 @@ static void menu_screen(void)
         y += ROW_H + 8;
         if (i == e.row) chosen = o;
         if (i == R_DELETE) red_rim(o);
-        if (i != R_SENDS) continue;
-        lv_obj_align(text(o, e.remote->sends > 1 ? "Send each press: 3 times" : "Send each press: once",
-                          &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -16);
-        lv_obj_t *hint = text(o, "3 times if presses are missed", &kui_font_button, LV_SIZE_CONTENT);
-        lv_obj_set_style_text_color(hint, lv_color_hex(skin->key_muted), 0);
-        lv_obj_set_style_text_color(hint, lv_color_hex(skin->pushed_text), LV_STATE_PRESSED);
-        lv_obj_align(hint, LV_ALIGN_CENTER, 0, 18);
+        if (i == R_SENDS)
+            setting(o, e.remote->sends > 1 ? "Send each press: 3 times" : "Send each press: once",
+                    "3 times if presses are missed");
+        if (i == R_FLIP)
+            setting(o, e.remote->flip_mute ? "Mute when face down: on" : "Mute when face down: off",
+                    "Turned back, it unmutes");
     }
     scroll(e.column, e.menu_y, chosen);
 }

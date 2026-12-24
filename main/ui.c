@@ -23,6 +23,7 @@
 #define STACK_END   408   // and of the legend with one word above the other, which reaches higher
 #define WAIT_MS     1000   // a press that waited longer for a sync is forgotten
 #define CANCEL_MS   1200   // or for a listen to stop, which takes up to a second
+#define UNMUTE_MS   3000   // turned back while a job runs, the second Mute waits no longer than this
 #define ITEMS       (BUTTONS_MAX + 8)
 #define TITLE_X     (ARROW_X + 52)   // right after the arrow's target
 #define SHRINK      3     // how far a button's edges draw in under the finger
@@ -51,6 +52,7 @@ static struct {
         lv_obj_t *obj;
     } touch;
     struct {   // the signal being sent, and whether it is to be sent again
+        Remote *remote;
         const Signal *signal;
         bool held, again, sent;
         Key key;   // K_NONE: held by the finger
@@ -62,6 +64,11 @@ static struct {
         Key key;
         uint32_t at, since;   // when it was accepted, and when the finger or key went down
     } waiting;
+    struct {   // muted by being laid face down
+        Remote *remote;     // to be unmuted when turned back, or NULL
+        bool sending;       // the send that mutes is out
+        uint32_t unmute_by; // turned back, and the send that unmutes is due
+    } flip;
     Key lit_key;   // lit: a button lit for a key, or for a press that waits
     lv_obj_t *lit;
 } ui;
@@ -105,13 +112,17 @@ void ui_skin(int index)
 static void send_now(void)
 {
     ui.send.again = false;
-    start((Job){.kind = JOB_SEND, .remote = current(), .signal = ui.send.signal, .sends = current()->sends});
+    start((Job){.kind = JOB_SEND, .remote = ui.send.remote, .signal = ui.send.signal, .sends = ui.send.remote->sends});
 }
 
 // One press: the same signal for as long as it is held.
 static void send_press(const Item *item, Key key, bool held, uint32_t at)
 {
-    ui.send.signal = button_next(&current()->buttons[item->arg]);
+    Button *b = &current()->buttons[item->arg];
+    // muted by hand: turning the Dot back must not undo it
+    if (current() == ui.flip.remote && !strcmp(b->id, "mute")) ui.flip.remote = NULL;
+    ui.send.remote = current();
+    ui.send.signal = button_next(b);
     ui.send.held = held && item->repeats;
     ui.send.sent = false;
     ui.send.key = key;
@@ -569,7 +580,7 @@ static void home_screen(void)
 
 static void show_message(void)
 {
-    if (ui.message || !ui.message_until || ui.home) return;
+    if (ui.message || !ui.message_until || !ui.title) return;
     ui.message = box(lv_screen_active(), 164, 12, 260, 36);
     fill(ui.message, skin->action, LV_RADIUS_CIRCLE);
     lv_obj_t *o = text(ui.message, "Not sent. Try again", &kui_font_button, 260);
@@ -909,6 +920,61 @@ static void remote_key(Key key)
     act(&item, key, true, lv_tick_get());
 }
 
+// ---- face down ----
+
+static bool on_remote(void) { return ui.loaded && !ui.home && !ui.skins && !teach_on() && !edit_on(); }
+
+// Whether r's Mute may be sent by turning the Dot; where it is among r's buttons, or -1.
+static int flip_button(const Remote *r) { return r->flip_mute ? find_button(r, "mute") : -1; }
+
+static void send_mute(Remote *r, int at)
+{
+    ui.send.remote = r;
+    ui.send.signal = button_next(&r->buttons[at]);
+    ui.send.held = ui.send.sent = false;
+    ui.send.key = K_NONE;
+    ui.send.at = lv_tick_get();
+    send_now();
+}
+
+// The second Mute, as soon as nothing else is going on. Teaching and Edit are left alone.
+static void unmute(void)
+{
+    if (!ui.flip.unmute_by) return;
+    bool late = passed(ui.flip.unmute_by);
+    if (!late && (teach_on() || edit_on() || ui.busy >= 0 || ui.waiting.on || blocked())) return;
+    Remote *r = NULL;
+    for (int i = 0; i < ui.library.count; i++)   // it may have been deleted
+        if (ui.library.items[i] == ui.flip.remote) r = ui.flip.remote;
+    ui.flip.remote = NULL;
+    ui.flip.unmute_by = 0;
+    if (!late && r && flip_button(r) >= 0) {
+        feel(FEEL_PRESS);
+        send_mute(r, flip_button(r));
+    }
+}
+
+void ui_motion(Motion what)
+{
+    if (ui.dirty) build();
+    if (what == MOTION_FACE_UP && ui.flip.remote) {
+        ui.flip.unmute_by = deadline(UNMUTE_MS);
+        unmute();
+    } else if (what == MOTION_FACE_DOWN) {
+        ui.flip.unmute_by = 0;   // down again before it was due
+        if (!on_remote() || ui.flip.remote || ui.busy >= 0 || ui.waiting.on || blocked()) return;
+        Remote *r = current();
+        int at = flip_button(r);
+        if (at < 0) return;
+        feel(FEEL_PRESS);
+        send_mute(r, at);
+        ui.flip.remote = r;
+        ui.flip.sending = true;
+    }
+}
+
+bool ui_wants_motion(void) { return ui.flip.remote || (on_remote() && flip_button(current()) >= 0); }
+
 void ui_key(Key key, bool pressed)
 {
     if (key >= K_NONE) return;
@@ -941,6 +1007,8 @@ void ui_answer(const Answer *answer)
         if (ui.dirty && (answer->kind != JOB_LISTEN || teach_on())) build();
         if (teach_on()) teach_tick();
     } else if (answer->kind == JOB_SEND) {
+        if (ui.flip.sending && !answer->ok) ui.flip.remote = NULL;   // nothing to take back
+        ui.flip.sending = false;
         if (answer->ok) {
             if (!ui.send.sent) {
                 ui.send.sent = true;
@@ -986,6 +1054,7 @@ void ui_answer(const Answer *answer)
                                                       (answer->kind == JOB_LISTEN ? CANCEL_MS : WAIT_MS)))
             send_press(&ui.waiting.item, ui.waiting.key, ui.waiting.held, ui.waiting.since);
     }
+    unmute();   // before Home's sync takes the worker
     if (ui.home) sync();
     keep_skin();
 }
@@ -1017,6 +1086,7 @@ void ui_tick(void)
     if (ui.dirty) build();
     if (edit_on()) edit_tick();
     if (teach_on()) teach_tick();
+    unmute();
     keep_skin();
     if (passed(ui.idle_at)) {
         ui.idle_at = 0;

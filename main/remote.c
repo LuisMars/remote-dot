@@ -613,6 +613,8 @@ size_t remote_format(const Remote *r, char *out, size_t cap)
     Writer w = {out, cap, 0, false};
     put(&w, "remote-dot 1\nkind %s\nname %s\norder %lu\nsends %d\n",
         LAYOUTS[r->kind].id, r->name, (unsigned long)r->order, r->sends);
+    // only when used, so that a remote without them stays readable by version 1.0
+    if (r->flip_mute) put(&w, "flip 1\n");
     for (int i = 0; i < r->count; i++) {
         const Button *b = &r->buttons[i];
         put(&w, "button %s\n", b->id);
@@ -706,6 +708,18 @@ static bool parse_header(Remote *r, Span *text)
     return true;
 }
 
+// The lines a file may have before its buttons: whether it mutes face down.
+static bool parse_extras(Remote *r, Span *text)
+{
+    Span rest = *text, line;
+    if (next_line(&rest, &line) && skip(&line, "flip ")) {
+        if (!is(line, "0") && !is(line, "1")) return false;
+        r->flip_mute = is(line, "1");
+        *text = rest;
+    }
+    return true;
+}
+
 // Adds an empty button for a line's id, if it is one this kind of remote can have.
 static Button *parse_button(Remote *r, Span id)
 {
@@ -734,7 +748,7 @@ static bool parse_raw(Signal *s, Span line)
 
 static bool parse(Remote *r, Span text)
 {
-    if (!parse_header(r, &text)) return false;
+    if (!parse_header(r, &text) || !parse_extras(r, &text)) return false;
     Button *b = NULL;
     Span line;
     while (next_line(&text, &line)) {

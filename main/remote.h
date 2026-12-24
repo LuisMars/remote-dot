@@ -15,7 +15,9 @@ typedef enum { TV, SOUNDBAR, FAN, LIGHTS, OTHER, KIND_COUNT } Kind;   // AC is a
 // A slot id, or "x:" and the name the user gave it. count is 1 or 2; next is not saved.
 typedef struct { char id[LABEL_MAX + 2]; uint8_t count, next; Signal signal[2]; } Button;
 // About 100 KB: keep it static or on the heap.
-typedef struct { char file[9]; Kind kind; char name[LABEL_MAX]; uint32_t order; uint8_t sends; int count; Button buttons[BUTTONS_MAX]; } Remote;
+typedef struct { char file[9]; Kind kind; char name[LABEL_MAX]; uint32_t order; uint8_t sends;
+    bool flip_mute;                // laid face down it sends Mute, and again turned back
+    int count; Button buttons[BUTTONS_MAX]; } Remote;
 
 typedef enum { K_UP, K_DOWN, K_LEFT, K_RIGHT, K_ACTION, K_BACK, K_NONE } Key;   // back is red, action is blue
 // on_keys: a physical key sends it, so a remote's screen does not draw it.

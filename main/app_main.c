@@ -26,6 +26,7 @@ KODE_APP_MANIFEST("Remote Dot", "tools");
 #define CARRIER_HZ  38000
 #define SEND_GAP_MS 25       // silence between copies
 #define REPEAT_MS   110      // the least time from one send to the next, so that holds are paced
+#define MOTION_MS   100      // ten samples a second: enough to time the half second of lying face down
 #define STACK_BYTES (12 * 1024)   // LVGL draws here, and learner_feed takes 1 KB
 
 static QueueHandle_t jobs, answers;
@@ -284,6 +285,34 @@ static StackType_t stack[STACK_BYTES / sizeof(StackType_t)];
 
 // Held sideways, the infrared edge at the top. CONFIG_KSCREEN_ROTATE_PAD turns the pad with it. The app
 // is laid out for that, so it does not start until the screen has turned.
+// The accelerometer is read only with the screen on, and only while a face down Dot would mean something.
+static struct {
+    MotionState motion;
+    bool parked;      // the screen is asleep
+    bool asked;       // a sample is on its way
+    uint32_t at;      // of the last request
+} sense;
+
+static void sense_step(App *me)
+{
+    if (sense.parked || !ui_wants_motion()) {
+        sense.motion = (MotionState){0};   // what comes later starts afresh
+    } else if (!sense.asked && lv_tick_elaps(sense.at) >= MOTION_MS) {
+        sense.at = lv_tick_get();
+        sense.asked = kode_sys_imu_read(&me->super) == KODE_OK;
+    }
+}
+
+static void sample(const kode_sys_imu_answer_t *a)
+{
+    sense.asked = false;
+    if (a->rc != KODE_OK || sense.parked || !ui_wants_motion()) return;   // one failed read is nothing
+    // the chip's axes are the board's: z is out of the glass
+    Motion what = motion_feed(&sense.motion, a->sample.a_mg[0] / 1000.0f, a->sample.a_mg[1] / 1000.0f,
+                              a->sample.a_mg[2] / 1000.0f, lv_tick_get());
+    if (what) ui_motion(what);
+}
+
 static void turn(App *me)
 {
     if (kscreen_set_rotation(&me->screen, LV_DISPLAY_ROTATION_270) != KODE_OK) {
@@ -307,6 +336,7 @@ static QState running(App *me, const QEvt *e)
             take_answer();
             cue_step();
             ui_tick();
+            sense_step(me);
         } else {
             turn(me);
         }
@@ -315,8 +345,15 @@ static QState running(App *me, const QEvt *e)
     case AUDIO_DONE_SIG: sound_ended(); break;
     case RENDER: kscreen_tick(&me->screen); break;
     case TOUCH_EVT_SIG: kscreen_touch(&me->screen, (const TouchEvt *)e); break;
-    case DISPLAY_REPAINT_SIG: kscreen_repaint(&me->screen); break;
-    case DISPLAY_PARK_SIG: kscreen_park(&me->screen, ((const DisplayParkEvt *)e)->seq); break;
+    case DISPLAY_REPAINT_SIG:
+        sense.parked = false;
+        kscreen_repaint(&me->screen);
+        break;
+    case DISPLAY_PARK_SIG:
+        sense.parked = true;
+        kscreen_park(&me->screen, ((const DisplayParkEvt *)e)->seq);
+        break;
+    case IMU_SAMPLE_RSP_SIG: sample((const kode_sys_imu_answer_t *)e); break;
     case POWER_CRITICAL_SIG: kscreen_critical(&me->screen, (const PowerCriticalEvt *)e); break;
     case BUTTON_EVT_SIG: {
         static const Key keys[] = {

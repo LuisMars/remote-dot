@@ -3543,6 +3543,178 @@ static void test_keyboard_pinned(void)
     }
 }
 
+// ---- Motion ----
+
+static bool sends_mute(const Remote *r)
+{
+    return out && last.kind == JOB_SEND && last.remote == r && last.signal->n &&
+           last.signal == &remote_button((Remote *)r, "mute")->signal[0];
+}
+
+static Remote *flipping(void)
+{
+    Remote *r = make(TV, "TV", "power mute vol_up");
+    r->flip_mute = true;
+    boot(FINE, 1, &r);
+    assert(!ui_wants_motion());   // nothing on Home cares
+    tap_text("TV");
+    jobs = 0;
+    assert(ui_wants_motion());
+    return r;
+}
+
+static void turn_over(Motion what)
+{
+    ui_motion(what);
+    run(20);
+}
+
+static void test_face_down_mutes(void)
+{
+    Remote *r = flipping();
+    turn_over(MOTION_FACE_UP);   // nothing was muted
+    turn_over(MOTION_PICKED_UP);
+    assert(!jobs);
+    turn_over(MOTION_FACE_DOWN);
+    assert(jobs == 1 && sends_mute(r));
+    sent();
+    turn_over(MOTION_FACE_UP);
+    assert(jobs == 2 && sends_mute(r));
+    sent();
+    turn_over(MOTION_FACE_UP);
+    assert(jobs == 2);
+
+    // turned back while the first is still going out: the second follows it
+    r = flipping();
+    turn_over(MOTION_FACE_DOWN);
+    turn_over(MOTION_FACE_UP);
+    assert(jobs == 1);
+    sent();
+    run(20);
+    assert(jobs == 2 && sends_mute(r));
+    sent();
+
+    // one that did not go out is not taken back
+    r = flipping();
+    turn_over(MOTION_FACE_DOWN);
+    answer(false);
+    assert(says("Not sent"));
+    turn_over(MOTION_FACE_UP);
+    assert(jobs == 1);
+
+    // Mute pressed by hand in between: the TV is as the user wants it
+    r = flipping();
+    turn_over(MOTION_FACE_DOWN);
+    sent();
+    key(K_BACK);   // TV: red is Back, which was not learned, so Mute
+    sent();
+    turn_over(MOTION_FACE_UP);
+    assert(jobs == 2);
+
+    // gone Home meanwhile: the TV still gets its sound back
+    r = flipping();
+    turn_over(MOTION_FACE_DOWN);
+    sent();
+    go_home();
+    answer(true);   // the sync
+    jobs = 0;
+    assert(ui_wants_motion());
+    turn_over(MOTION_FACE_UP);
+    assert(jobs == 1 && sends_mute(r));
+    sent();
+    assert(!ui_wants_motion());
+}
+
+static void test_face_down_ignored(void)
+{
+    // another job is running
+    Remote *r = flipping();
+    tap_slot(r, 0, "vol_up");
+    turn_over(MOTION_FACE_DOWN);
+    assert(jobs == 1);
+    sent();
+    run(2000);
+    turn_over(MOTION_FACE_UP);
+    assert(jobs == 1);
+
+    // off, or Mute not taught
+    r = make(TV, "TV", "power mute");
+    Remote *mute_less = make(TV, "Other TV", "power");
+    mute_less->flip_mute = true;
+    Remote *both[] = {r, mute_less};
+    boot(FINE, 2, both);
+    turn_over(MOTION_FACE_DOWN);   // on Home
+    tap_text("TV");
+    jobs = 0;
+    assert(!ui_wants_motion());
+    turn_over(MOTION_FACE_DOWN);
+    go_home();
+    answer(true);
+    tap_text("Other TV");
+    jobs = 0;
+    turn_over(MOTION_FACE_DOWN);
+    turn_over(MOTION_FACE_UP);
+    assert(!jobs);
+
+    // in Edit, on the skins and while teaching
+    r = flipping();
+    open_edit("TV");
+    assert(!ui_wants_motion());
+    turn_over(MOTION_FACE_DOWN);
+    tap_row("Teach buttons");
+    jobs = 0;
+    turn_over(MOTION_FACE_DOWN);
+    assert(!jobs && last.kind == JOB_LISTEN);
+
+    // and a teaching walk is not interrupted to take a mute back
+    r = flipping();
+    turn_over(MOTION_FACE_DOWN);
+    sent();
+    open_edit("TV");
+    tap_row("Teach buttons");
+    jobs = 0;
+    turn_over(MOTION_FACE_UP);
+    run(5000);
+    assert(!jobs);
+    key(K_BACK);
+    cancelled();
+    run(100);
+    assert(!jobs);
+}
+
+static void test_flip_row(void)
+{
+    Remote *quiet = make(TV, "TV", "power vol_up");
+    boot(FINE, 1, &quiet);
+    open_edit("TV");
+    assert(!says("face down"));
+
+    Remote *r = make(TV, "TV", "power mute");
+    boot(FINE, 1, &r);
+    open_edit("TV");
+    assert(says("Mute when face down: off") && !r->flip_mute);
+    lv_obj_scroll_to_view(lv_obj_get_parent(find_label(lv_screen_active(), "face down")), LV_ANIM_OFF);
+    shot("edit_flip_off");
+    tap_row("Mute when face down");
+    assert(last.kind == JOB_SAVE && last.remote == r && r->flip_mute);
+    done(true);
+    assert(says("Mute when face down: on"));
+    shot("edit_flip_on");
+    tap_row("Mute when face down");
+    done(false);
+    assert(says("Could not save") && r->flip_mute);
+    key(K_BACK);
+    assert(says("Mute when face down: on"));
+
+    // the D-pad reaches it, after the send count
+    go_home();
+    open_edit("TV");
+    for (int i = 0; i < 5; i++) key(K_DOWN);   // Teach, Add, Rename, Send, this
+    key(K_ACTION);
+    assert(last.kind == JOB_SAVE && !r->flip_mute);
+    done(true);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -3620,6 +3792,9 @@ int main(int argc, char **argv)
     test_keyboard_pinned();
     test_names_case();
     test_add_during_sync();
+    test_face_down_mutes();
+    test_face_down_ignored();
+    test_flip_row();
 
     puts("UI tests passed");
     lv_deinit();
