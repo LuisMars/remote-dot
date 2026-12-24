@@ -1191,7 +1191,7 @@ static void test_store_card(void)
 
     // delete removes both copies
     result = store_delete(lib.items[0]);
-    assert(result.ok && !result.backup_failed && !has(F(A ".txt")) && !has(S(A ".txt")));
+    assert(result.ok && !result.backup_failed && !result.backup_kept && !has(F(A ".txt")) && !has(S(A ".txt")));
     drop(&lib);
 
     // without a card the backup stays, and is offered once the card is back
@@ -1199,7 +1199,7 @@ static void test_store_card(void)
     assert(store_save(sample(A, "Old", 1)).ok);
     fake_card(false);
     result = store_delete(sample(A, "Old", 1));
-    assert(result.ok && !result.backup_failed && !has(F(A ".txt")) && holds(S(A ".txt"), OLD));
+    assert(result.ok && !result.backup_failed && result.backup_kept && !has(F(A ".txt")) && holds(S(A ".txt"), OLD));
     fake_card(true);
     result = reload(&lib);
     assert(result.ok && result.can_restore && !lib.count);

@@ -401,6 +401,8 @@ StoreResult store_delete(const Remote *r)
     if (!is_name(r->file)) return result;
     result.ok = remove_remote(FLASH, r->file);
     // while the remote is still on flash, its backup stays
-    if (result.ok && card_ready(&result.backup_failed)) result.backup_failed = !remove_remote(SD, r->file);
+    bool card = result.ok && card_ready(&result.backup_failed);
+    if (card) result.backup_failed = !remove_remote(SD, r->file);
+    result.backup_kept = result.ok && (!card || result.backup_failed);
     return result;
 }
