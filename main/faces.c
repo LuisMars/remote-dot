@@ -187,10 +187,12 @@ void face(lv_obj_t *o, const Slot *slot)
     bool up;
     const char *quantity = rocker(id, &up);
     if (quantity) {
-        lv_obj_center(text(o, quantity, &kui_font_button, LV_SIZE_CONTENT));
-        lv_obj_align(lv_obj_get_child(o, 0), LV_ALIGN_CENTER, 0, -26);
-        lv_obj_align(text(o, up ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS, &lv_font_montserrat_48, LV_SIZE_CONTENT),
-                     LV_ALIGN_CENTER, 0, 17);
+        // a short box, as on a teaching key with its wave under it, gets a smaller sign
+        bool low = lv_obj_get_style_height(o, 0) < 100;
+        lv_obj_align(text(o, quantity, &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, low ? -20 : -26);
+        lv_obj_align(text(o, up ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS,
+                          low ? &lv_font_montserrat_32 : &lv_font_montserrat_48, LV_SIZE_CONTENT),
+                     LV_ALIGN_CENTER, 0, low ? 10 : 17);
         return;
     }
     if (is(id, "power")) { put_icon(o, &kui_glyph_power_40, lv_color_to_u32(lv_obj_get_style_text_color(o, 0))); return; }

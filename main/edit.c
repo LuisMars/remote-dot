@@ -1,25 +1,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// A change is made only when its job can be submitted at once, so that no job ever reads a remote that is
+// being changed or freed. A change that fails is taken back.
 #include "edit.h"
 #include "faces.h"
 #include "teach.h"
 #include "typing.h"
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
 
 #define TITLE_X 164   // the bar, right of the arrow's target
 #define TITLE_W 260
+#define ROW_X   61
+#define ROW_W   380
+#define ROW_H   88
+#define TILE_W  205   // as on the page of named buttons
+#define TILE_H  96
 
-enum { E_TEACH, E_ADD, E_BACK, E_OK };   // the first two: the rows of Edit, from the top
+// The rows of Edit, from the top, then what else can be tapped. A button in a list is B_FIRST and its index.
+enum { R_TEACH, R_ADD, R_NAMED, R_RENAME, R_SENDS, R_PICK, R_RESTORE, R_DELETE, ROWS };
+enum { E_BACK = ROWS, E_OK, E_CANCEL, E_DELETE, E_AGAIN, E_RENAME, E_REMOVE, E_RETRY, B_FIRST };
 
-typedef enum { OFF, MENU, FULL, NAME_BUTTON, NAME_REMOTE } State;
+typedef enum {
+    OFF, MENU, FULL, NAME_BUTTON, NAME_REMOTE, RENAME_REMOTE, RENAME_BUTTON,
+    NAMED, ONE, PICK, CONFIRM, BUSY, FAILED, RESULT
+} State;
+
+typedef enum { OP_RENAME, OP_RENAME_BUTTON, OP_SENDS, OP_DELETE_BUTTON, OP_DELETE, OP_RESTORE } Op;
 
 static struct {
     State state;
     Remote *remote;
     bool fresh, from_menu;
     int index;
-    int row;   // the D-pad's row of Edit, or -1
+    int row, cell, choice;   // the D-pad's: a row or -1, a button of a list, and Cancel or Delete
+    int menu_y, list_y;      // how far the lists are scrolled
+    lv_obj_t *column;
+    char id[LABEL_MAX + 2];  // the button being handled, "" for the remote
+    State from;              // where a question, or a change, was started
+    Op op;
+    bool pending;            // the change waits for another job to end
+    char value[LABEL_MAX + 2], old[LABEL_MAX + 2];   // a new name or id, and what it replaces
+    Button removed;
+    int at, count;           // where removed was; how many remotes there were before a restore
+    const char *result, *note;
+    char said[64];
 } e;
 
 void edit_reset(void)
@@ -37,20 +63,47 @@ static void go(State state)
     screen_changed();
 }
 
-void edit_open(Remote *r, int index)
+static void hold(Remote *r, int index)
 {
     e.remote = r;
     e.index = index;
     e.fresh = false;
+    e.from_menu = true;
+}
+
+void edit_open(Remote *r, int index)
+{
+    hold(r, index);
     e.row = -1;
+    e.menu_y = 0;
     go(MENU);
 }
+
+void edit_button(Remote *r, int index, const char *id)
+{
+    hold(r, index);
+    snprintf(e.id, sizeof e.id, "%s", id);
+    e.row = -1;
+    go(ONE);
+}
+
+static bool is_named(const char *id) { return !strncmp(id, "x:", 2); }
 
 static int named(const Remote *r)
 {
     int n = 0;
-    for (int i = 0; i < r->count; i++) n += !strncmp(r->buttons[i].id, "x:", 2);
+    for (int i = 0; i < r->count; i++) n += is_named(r->buttons[i].id);
     return n;
+}
+
+// What a button is called.
+static const char *label_of(const Remote *r, const char *id)
+{
+    if (is_named(id)) return id + 2;
+    const Layout *layout = &LAYOUTS[r->kind];
+    for (int i = 0; i < layout->count; i++)
+        if (is(layout->slots[i].id, id)) return layout->slots[i].label;
+    return id;
 }
 
 void edit_add_button(Remote *r, bool fresh, int index, bool from_menu, const char *name)
@@ -75,17 +128,141 @@ void edit_new_remote(Remote *r)
     go(NAME_REMOTE);
 }
 
+// ---- changes ----
+
+static int find_button(const char *id)
+{
+    for (int i = 0; i < e.remote->count; i++)
+        if (is(e.remote->buttons[i].id, id)) return i;
+    return -1;
+}
+
+// Makes the change in memory, if it can be undone, and submits its job; only once no other job is out.
+static void run(void)
+{
+    if (!e.pending || screen_busy() >= 0) return;
+    e.pending = false;
+    Remote *r = e.remote;
+    Job job = {.kind = JOB_SAVE, .remote = r};
+    switch (e.op) {
+    case OP_RENAME:
+        snprintf(e.old, sizeof e.old, "%s", r->name);
+        snprintf(r->name, sizeof r->name, "%.*s", LABEL_MAX - 1, e.value);
+        break;
+    case OP_RENAME_BUTTON: {
+        Button *b = remote_button(r, e.id);
+        snprintf(e.old, sizeof e.old, "%s", b->id);
+        snprintf(b->id, sizeof b->id, "%s", e.value);
+        snprintf(e.id, sizeof e.id, "%s", e.value);
+        break;
+    }
+    case OP_SENDS: r->sends = r->sends == 1 ? 3 : 1; break;
+    case OP_DELETE_BUTTON:
+        e.at = find_button(e.id);
+        e.removed = r->buttons[e.at];
+        remote_remove(r, e.id);
+        break;
+    case OP_DELETE: job.kind = JOB_DELETE; break;
+    case OP_RESTORE:
+        e.count = screen_library()->count;
+        job = (Job){.kind = JOB_RESTORE, .library = screen_library()};
+        break;
+    }
+    screen_submit(job);
+    screen_changed();
+}
+
+static void change(Op op)
+{
+    e.op = op;
+    e.pending = true;
+    go(BUSY);
+    run();
+}
+
+static void undo(void)
+{
+    Remote *r = e.remote;
+    if (e.op == OP_RENAME) snprintf(r->name, sizeof r->name, "%.*s", LABEL_MAX - 1, e.old);
+    else if (e.op == OP_RENAME_BUTTON) {
+        Button *b = remote_button(r, e.id);
+        snprintf(b->id, sizeof b->id, "%s", e.old);
+        snprintf(e.id, sizeof e.id, "%s", e.old);
+    } else if (e.op == OP_SENDS) r->sends = r->sends == 1 ? 3 : 1;
+    else if (e.op == OP_DELETE_BUTTON) {   // back where it was, which is where the page shows it
+        memmove(&r->buttons[e.at + 1], &r->buttons[e.at], (size_t)(r->count - e.at) * sizeof r->buttons[0]);
+        r->buttons[e.at] = e.removed;
+        r->count++;
+    }
+}
+
+static void result(const char *says, const char *note)
+{
+    e.result = says;
+    e.note = note;
+    go(RESULT);
+}
+
+// The library's remote is gone from the Dot: out of the list and freed.
+static void forget(bool backup_kept)
+{
+    Library *lib = screen_library();
+    snprintf(e.said, sizeof e.said, "%s deleted", e.remote->name);
+    int at = 0;
+    while (lib->items[at] != e.remote) at++;
+    memmove(&lib->items[at], &lib->items[at + 1], (size_t)(--lib->count - at) * sizeof lib->items[0]);
+    free(e.remote);
+    e.remote = NULL;
+    result(e.said, backup_kept ? "The backup on the card was not deleted." : NULL);
+}
+
+static void restored(const StoreResult *store)
+{
+    const Library *lib = screen_library();
+    int added = lib->count - e.count;
+    for (int i = 0; i < lib->count; i++)
+        if (lib->items[i] == e.remote) e.index = i;   // the new ones may sort before it
+    const char *says = e.said;
+    if (!store->ok) says = store->backup_failed ? "Restore failed. Check SD card" : "No card found";
+    else if (added) snprintf(e.said, sizeof e.said, "Restored %d remote%s", added, added > 1 ? "s" : "");
+    else says = store->can_restore && lib->count >= REMOTES_MAX ? "16 remotes is the limit" : "Nothing to restore";
+    result(says, NULL);
+}
+
+// The list of buttons to delete from, or of named ones, if it still has any.
+static void list_or_menu(State list)
+{
+    int left = list == NAMED ? named(e.remote) : e.remote->count;
+    e.row = -1;
+    go(left ? list : MENU);
+}
+
+void edit_answer(const Answer *a)
+{
+    if (e.state != BUSY) return;
+    if (e.op == OP_RESTORE) restored(&a->store);
+    else if (!a->ok) {
+        undo();
+        go(FAILED);
+        feel(FEEL_FAILED);
+    } else if (e.op == OP_DELETE) forget(a->store.backup_kept);
+    else if (e.op == OP_RENAME_BUTTON) go(ONE);
+    else if (e.op == OP_DELETE_BUTTON) list_or_menu(e.from == ONE ? NAMED : PICK);
+    else go(MENU);
+}
+
 // ---- names ----
 
-static bool button_name_used(const Remote *r, const char *name)
+// Whether another button has the name, or it is a name a button of the kind has from the start.
+static bool button_name_used(const Remote *r, const char *name, const char *own)
 {
     for (int i = 0; i < r->count; i++) {
         const char *id = r->buttons[i].id;
-        if (!strncmp(id, "x:", 2) && !strcasecmp(id + 2, name)) return true;
+        if (is_named(id) && !is(id, own) && !strcasecmp(id + 2, name)) return true;
     }
     const Layout *layout = &LAYOUTS[r->kind];
     for (int i = 0; i < layout->count; i++)
-        if (!strcasecmp(layout->slots[i].label, name) && remote_button((Remote *)r, layout->slots[i].id)) return true;
+        if (!strcasecmp(layout->slots[i].label, name)) return true;
     return false;
 }
 
@@ -100,13 +277,27 @@ static bool remote_name_used(const char *name)
 static void named_ok(void)
 {
     const char *name = typing_text();
+    bool for_remote = e.state == NAME_REMOTE || e.state == RENAME_REMOTE;
+    const char *own = e.state == RENAME_BUTTON ? e.id : "";
     if (!*name) {
         typing_error("Enter a name");
-    } else if (e.state == NAME_REMOTE ? remote_name_used(name) : button_name_used(e.remote, name)) {
+    } else if (for_remote ? remote_name_used(name) : button_name_used(e.remote, name, own)) {
         typing_error("That name is used");
     } else if (e.state == NAME_REMOTE) {
         snprintf(e.remote->name, sizeof e.remote->name, "%s", name);
         edit_add_button(e.remote, true, 0, false, "");
+    } else if (e.state == RENAME_REMOTE) {
+        if (is(name, e.remote->name)) go(MENU);
+        else {
+            snprintf(e.value, sizeof e.value, "%s", name);
+            change(OP_RENAME);
+        }
+    } else if (e.state == RENAME_BUTTON) {
+        if (is(name, e.id + 2)) go(ONE);
+        else {
+            snprintf(e.value, sizeof e.value, "x:%s", name);
+            change(OP_RENAME_BUTTON);
+        }
     } else {
         bool fresh = e.fresh;
         e.fresh = false;   // teach.c's now
@@ -118,12 +309,11 @@ static void named_ok(void)
 // One step back from a name.
 static void cancel(void)
 {
-    if (e.state == NAME_BUTTON && e.fresh && e.remote->kind == OTHER) {
-        edit_new_remote(e.remote);
-        return;
-    }
-    State from = e.state;
-    if (e.fresh) {
+    if (e.state == RENAME_REMOTE) go(MENU);
+    else if (e.state == RENAME_BUTTON) go(ONE);
+    else if (e.state == NAME_BUTTON && e.fresh && e.remote->kind == OTHER) edit_new_remote(e.remote);
+    else if (e.fresh) {
+        State from = e.state;
         free(e.remote);
         e.fresh = false;
         go(OFF);
@@ -145,58 +335,184 @@ static void typed(Typing t)
 
 // ---- input ----
 
-static bool typing(void) { return e.state == NAME_BUTTON || e.state == NAME_REMOTE; }
+static bool typing(void) { return e.state >= NAME_BUTTON && e.state <= RENAME_BUTTON; }
+static bool listed(void) { return e.state == MENU || e.state == NAMED || e.state == PICK; }
+
+// Asks before deleting the button e.id names, or the remote when it is empty.
+static void ask(void)
+{
+    e.from = e.state;
+    e.choice = 0;   // Cancel
+    go(CONFIRM);
+}
+
+// Leaves a question or a failure for the screen it came from.
+static void give_up(void)
+{
+    if (e.state == CONFIRM || e.op == OP_DELETE_BUTTON) go(e.from);
+    else if (e.op == OP_RENAME_BUTTON) go(ONE);
+    else go(MENU);
+}
+
+static void menu_tap(int what)
+{
+    e.row = what == e.row ? e.row : -1;
+    switch (what) {
+    case E_BACK:
+        go(OFF);
+        screen_open(e.index);
+        break;
+    case R_TEACH:
+        go(OFF);
+        teach_learn(e.remote, e.index);
+        break;
+    case R_ADD: edit_add_button(e.remote, false, e.index, true, ""); break;
+    case R_NAMED:
+    case R_PICK:
+        e.cell = e.list_y = 0;
+        go(what == R_NAMED ? NAMED : PICK);
+        break;
+    case R_RENAME:
+        typing_start("Remote name", e.remote->name);
+        go(RENAME_REMOTE);
+        break;
+    case R_SENDS: change(OP_SENDS); break;
+    case R_RESTORE: change(OP_RESTORE); break;
+    case R_DELETE:
+        *e.id = 0;
+        ask();
+        break;
+    default: break;
+    }
+}
 
 void edit_tap(int what)
 {
+    if (listed()) *(e.state == MENU ? &e.menu_y : &e.list_y) = lv_obj_get_scroll_y(e.column);
     if (typing()) typed(typing_tap(what));
-    else if (e.state == FULL) {
+    else if (e.state == MENU) menu_tap(what);
+    else if (e.state == NAMED || e.state == PICK) {
+        if (what == E_BACK) go(MENU);
+        else if (e.state == PICK) {
+            e.cell = 0;
+            for (int i = 0; i < e.remote->count; i++)
+                if (i == what - B_FIRST) {
+                    snprintf(e.id, sizeof e.id, "%s", e.remote->buttons[i].id);
+                    ask();
+                }
+        } else edit_button(e.remote, e.index, e.remote->buttons[what - B_FIRST].id);
+    } else if (e.state == ONE) {
+        if (what == E_BACK) list_or_menu(NAMED);
+        else if (what == E_AGAIN) {
+            go(OFF);
+            teach_button(e.remote, false, e.index, e.id + 2, true);
+        } else if (what == E_RENAME) {
+            typing_start("Button name", e.id + 2);
+            go(RENAME_BUTTON);
+        } else if (what == E_REMOVE) ask();
+    } else if (e.state == CONFIRM) {
+        if (what == E_DELETE) change(*e.id ? OP_DELETE_BUTTON : OP_DELETE);
+        else give_up();
+    } else if (e.state == FAILED) {
+        if (what == E_RETRY) change(e.op);
+        else give_up();
+    } else if (e.state == RESULT) {
+        if (e.op == OP_DELETE) {
+            go(OFF);
+            screen_home();
+        } else go(MENU);
+    } else if (e.state == FULL) {
         if (e.from_menu) go(MENU);
         else {
             go(OFF);
             screen_named(e.index, NULL);
         }
-    } else if (what == E_BACK) {
-        go(OFF);
-        screen_open(e.index);
-    } else if (what == E_ADD) {
-        edit_add_button(e.remote, false, e.index, true, "");
-    } else if (what == E_TEACH) {
-        go(OFF);
-        teach_learn(e.remote, e.index);
     }
 }
 
-// A remote with no layout has no buttons to walk through.
-static int first_row(void) { return LAYOUTS[e.remote->kind].count ? E_TEACH : E_ADD; }
+// ---- the D-pad ----
 
-static void menu_key(Key key)
+// A remote with no layout has no buttons to walk through, and one with nothing learned none to delete.
+static bool shown(int row)
 {
+    if (row == R_TEACH) return LAYOUTS[e.remote->kind].count > 0;
+    if (row == R_NAMED) return named(e.remote) > 0;
+    return row != R_PICK || e.remote->count > 0;
+}
+
+// Edit and a button's screen: up and down move, blue acts. Nothing is selected to begin with.
+static void rows_key(Key key)
+{
+    bool menu = e.state == MENU;
+    int first = 0, last = menu ? R_DELETE : 2;
+    while (menu && !shown(first)) first++;
     if (key == K_BACK) edit_tap(E_BACK);
-    else if (key == K_ACTION && e.row >= 0) edit_tap(e.row);
+    else if (key == K_ACTION && e.row >= 0) edit_tap(menu ? e.row : E_AGAIN + e.row);
     else if (key == K_UP || key == K_DOWN || key == K_ACTION) {
-        e.row = e.row < 0 || key == K_UP ? first_row() : E_ADD;
+        if (e.row < 0) e.row = first;
+        else {
+            int step = key == K_UP ? -1 : 1, row = e.row + step;
+            while (menu && row >= first && row <= last && !shown(row)) row += step;
+            if (row >= first && row <= last) e.row = row;
+        }
         screen_changed();
+    }
+}
+
+// The buttons of a list, in the order shown: the layout's in its own order, then the named ones.
+static int listing(int out[BUTTONS_MAX])
+{
+    const Layout *layout = &LAYOUTS[e.remote->kind];
+    int n = 0;
+    for (int i = 0; e.state == PICK && i < layout->count; i++) {
+        int at = find_button(layout->slots[i].id);
+        if (at >= 0) out[n++] = at;
+    }
+    for (int i = 0; i < e.remote->count; i++)
+        if (is_named(e.remote->buttons[i].id)) out[n++] = i;
+    return n;
+}
+
+// Two to a row, as on the page of named buttons.
+static void list_key(Key key)
+{
+    int order[BUTTONS_MAX], n = listing(order);
+    if (key == K_BACK) edit_tap(E_BACK);
+    else if (key == K_ACTION) {
+        int cell = e.cell;
+        edit_tap(B_FIRST + order[cell]);
+        if (e.state == CONFIRM) e.cell = cell;
+    } else {
+        int next = e.cell + (key == K_LEFT ? -1 : key == K_RIGHT ? 1 : key == K_UP ? -2 : 2);
+        if (next >= 0 && next < n) {
+            e.cell = next;
+            screen_changed();
+        }
     }
 }
 
 void edit_key(Key key)
 {
-    if (typing()) {
-        feel(FEEL_PRESS);
-        typed(typing_key(key));
-    } else if (e.state == MENU) {
-        feel(FEEL_PRESS);
-        menu_key(key);
-    } else if (key == K_ACTION || key == K_BACK) {
-        feel(FEEL_PRESS);
-        edit_tap(E_OK);
-    }
+    if (e.state == BUSY) return;
+    feel(FEEL_PRESS);
+    if (typing()) typed(typing_key(key));
+    else if (e.state == MENU || e.state == ONE) rows_key(key);
+    else if (e.state == NAMED || e.state == PICK) list_key(key);
+    else if (e.state == CONFIRM) {
+        if (key == K_BACK) give_up();
+        else if (key == K_ACTION) edit_tap(e.choice ? E_DELETE : E_CANCEL);
+        else {
+            e.choice = key == K_RIGHT || key == K_DOWN;
+            screen_changed();
+        }
+    } else if (key == K_BACK) edit_tap(e.state == FAILED ? E_BACK : E_OK);
+    else if (key == K_ACTION) edit_tap(e.state == FAILED ? E_RETRY : E_OK);
 }
 
 void edit_tick(void)
 {
     if (typing()) typing_tick();
+    else run();
 }
 
 // ---- screens ----
@@ -209,32 +525,141 @@ static void title(const char *s)
     lv_obj_set_pos(o, TITLE_X, ARROW_Y - height / 2);
 }
 
-static void row(int what, const char *icon, const char *word, int y, int h)
+static void red_rim(lv_obj_t *o)
 {
-    lv_obj_t *o = screen_button(what, LOOK_KEY, 81, y, 340, h);
+    lv_obj_set_style_border_width(o, 3, 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(COLOR_RED), 0);
+}
+
+// A wide key with an icon and what it does, in Edit and on a button's screen.
+static lv_obj_t *row(lv_obj_t *column, int what, const char *icon, const char *word, int y, int h, bool chosen)
+{
+    lv_obj_t *o = column ? screen_item(column, what, LOOK_KEY, 0, y, ROW_W, h)
+                         : screen_button(what, LOOK_KEY, ROW_X, y, ROW_W, h);
     focusable(o);
-    lv_obj_set_state(o, LV_STATE_CHECKED, what == e.row);
+    lv_obj_set_state(o, LV_STATE_CHECKED, chosen);
+    if (!icon) return o;
     lv_obj_align(text(o, icon, &lv_font_montserrat_32, 40), LV_ALIGN_LEFT_MID, 48, 0);
     lv_obj_align(text(o, word, &kui_font_name, LV_SIZE_CONTENT), LV_ALIGN_LEFT_MID, 108, 0);
+    return o;
+}
+
+static void scroll(lv_obj_t *column, int y, lv_obj_t *chosen)
+{
+    lv_obj_update_layout(column);
+    lv_obj_scroll_to_y(column, y, LV_ANIM_OFF);
+    if (chosen) lv_obj_scroll_to_view(chosen, LV_ANIM_OFF);
+}
+
+static void menu_screen(void)
+{
+    static const struct { const char *icon, *word; } WORDS[ROWS] = {
+        [R_TEACH] = {LV_SYMBOL_EDIT, "Teach buttons"},      [R_ADD] = {LV_SYMBOL_PLUS, "Add button"},
+        [R_NAMED] = {LV_SYMBOL_LIST, "Named buttons"},      [R_RENAME] = {LV_SYMBOL_KEYBOARD, "Rename remote"},
+        [R_PICK] = {LV_SYMBOL_MINUS, "Delete a button"},    [R_RESTORE] = {LV_SYMBOL_SD_CARD, "Restore from SD"},
+        [R_DELETE] = {LV_SYMBOL_TRASH, "Delete remote"},
+    };
+    char name[LABEL_MAX + 8];
+    snprintf(name, sizeof name, "Edit %s", e.remote->name);
+    title(name);
+    e.column = screen_list(ROW_X, ROW_W);
+    lv_obj_t *chosen = NULL;
+    int y = 0;
+    for (int i = 0; i < ROWS; i++) {
+        if (!shown(i)) continue;
+        if (i == R_DELETE) y += 24;   // apart from the rest
+        lv_obj_t *o = row(e.column, i, WORDS[i].icon, WORDS[i].word, y, ROW_H, i == e.row);
+        y += ROW_H + 8;
+        if (i == e.row) chosen = o;
+        if (i == R_DELETE) red_rim(o);
+        if (i != R_SENDS) continue;
+        lv_obj_align(text(o, e.remote->sends > 1 ? "Send each press: 3 times" : "Send each press: once",
+                          &kui_font_button, LV_SIZE_CONTENT), LV_ALIGN_CENTER, 0, -16);
+        lv_obj_t *hint = text(o, "3 times if presses are missed", &kui_font_button, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_color(hint, lv_color_hex(MUTED), 0);
+        lv_obj_set_style_text_color(hint, lv_color_hex(INK), LV_STATE_PRESSED);
+        lv_obj_align(hint, LV_ALIGN_CENTER, 0, 18);
+    }
+    scroll(e.column, e.menu_y, chosen);
+}
+
+static void list_screen(void)
+{
+    title(e.state == NAMED ? "Named buttons" : "Delete a button");
+    int order[BUTTONS_MAX], n = listing(order);
+    if (e.cell >= n) e.cell = n - 1;
+    e.column = screen_list(42, 2 * TILE_W + 8);
+    lv_obj_t *chosen = NULL;
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *o = screen_item(e.column, B_FIRST + order[i], LOOK_KEY, i % 2 * (TILE_W + 8), i / 2 * (TILE_H + 8),
+                                  TILE_W, TILE_H);
+        lv_obj_set_style_bg_color(o, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
+        lv_obj_set_style_border_color(o, lv_color_hex(TEXT), LV_STATE_CHECKED);
+        lv_obj_t *label;
+        name_text(o, label_of(e.remote, e.remote->buttons[order[i]].id), &kui_font_button, TILE_W - 20, 2, &label);
+        lv_obj_center(label);
+        if (i != e.cell) continue;
+        lv_obj_set_state(o, LV_STATE_CHECKED, true);
+        chosen = o;
+    }
+    scroll(e.column, e.list_y, chosen);
+}
+
+static void confirm_screen(void)
+{
+    static const struct { int what; const char *word; int x; } CHOICES[] = {{E_CANCEL, "Cancel", 63},
+                                                                            {E_DELETE, "Delete", 255}};
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *o = screen_button(CHOICES[i].what, LOOK_KEY, CHOICES[i].x, 236, 184, 120);
+        if (i) red_rim(o);
+        lv_obj_set_style_bg_color(o, lv_color_hex(COLOR_BLUE), LV_STATE_CHECKED);
+        lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_border_color(o, lv_color_hex(TEXT), LV_STATE_CHECKED);
+        lv_obj_set_state(o, LV_STATE_CHECKED, i == e.choice);
+        put_word(o, CHOICES[i].word, &kui_font_name);
+    }
+    title(*e.id ? "Delete button" : "Delete remote");
+    char question[96];
+    if (*e.id) snprintf(question, sizeof question, "Delete %s?", label_of(e.remote, e.id));
+    else snprintf(question, sizeof question, "Delete %s and its SD backup?", e.remote->name);
+    words(question, &kui_font_title, TEXT, SCREEN_W / 2, 146, 400);
 }
 
 void edit_build(void)
 {
+    e.column = NULL;
     if (typing()) {
         typing_build();
         return;
     }
+    if (e.state == BUSY) {
+        words(e.pending ? "One moment..." : e.op == OP_DELETE ? "Deleting..." : "Saving...", &kui_font_name, MUTED,
+              251, 205, 340);
+        return;
+    }
+    if (e.state == RESULT) {   // OK is the way on
+        // no arrow here, so the title is in the middle
+        words(e.op == OP_DELETE ? "Delete remote" : "Restore from SD", &kui_font_name, TEXT, SCREEN_W / 2, ARROW_Y, 270);
+        words(e.result, &kui_font_name, TEXT, 251, e.note ? 120 : 160, 420);
+        if (e.note) words(e.note, &kui_font_button, YELLOW, 251, 184, 320);
+        put_word(screen_button(E_OK, LOOK_BLUE, 101, 246, 300, 110), "OK", &kui_font_name);
+        return;
+    }
     screen_arrow(e.state == FULL ? E_OK : E_BACK);
-    if (e.state == FULL) {
+    if (e.state == MENU) menu_screen();
+    else if (e.state == NAMED || e.state == PICK) list_screen();
+    else if (e.state == ONE) {
+        title(label_of(e.remote, e.id));
+        row(NULL, E_AGAIN, LV_SYMBOL_EDIT, "Teach again", 76, 96, e.row == 0);
+        row(NULL, E_RENAME, LV_SYMBOL_KEYBOARD, "Rename", 180, 96, e.row == 1);
+        red_rim(row(NULL, E_REMOVE, LV_SYMBOL_TRASH, "Delete", 284, 96, e.row == 2));
+    } else if (e.state == CONFIRM) confirm_screen();
+    else if (e.state == FAILED) {
+        words(e.op == OP_DELETE ? "Could not delete" : "Could not save", &kui_font_title, TEXT, 251, 150, 420);
+        put_word(screen_button(E_RETRY, LOOK_BLUE, 101, 236, 300, 120), "Try again", &kui_font_name);
+    } else {   // FULL
         title("Add button");
         words("No room for more buttons", &kui_font_name, TEXT, 251, 160, 420);
         put_word(screen_button(E_OK, LOOK_BLUE, 101, 230, 300, 110), "OK", &kui_font_name);
-        return;
     }
-    char name[LABEL_MAX + 8];
-    snprintf(name, sizeof name, "Edit %s", e.remote->name);
-    title(name);
-    bool teach = first_row() == E_TEACH;
-    if (teach) row(E_TEACH, LV_SYMBOL_EDIT, "Teach buttons", 96, 128);
-    row(E_ADD, LV_SYMBOL_PLUS, "Add button", teach ? 240 : 168, 128);
 }

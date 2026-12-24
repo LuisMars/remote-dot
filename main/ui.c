@@ -104,7 +104,7 @@ static void send_press(const Item *item, Key key, bool held, uint32_t at)
 static bool blocked(void)
 {
     return ui.send.held || (ui.waiting.on && ui.waiting.held) || ui.busy == JOB_SEND || ui.busy == JOB_LOAD ||
-           ui.busy == JOB_RESTORE || ui.busy == JOB_SAVE;
+           ui.busy == JOB_RESTORE || ui.busy == JOB_SAVE || ui.busy == JOB_DELETE;
 }
 
 static void unlight(void)
@@ -205,8 +205,9 @@ static void learned_page(const Remote *r)
             continue;
         }
         const char *id = slot->id;
-        bool up, on_pad = cross && (is(id, "up") || is(id, "down") || is(id, "left") || is(id, "right") || is(id, "ok"));
-        bool half = rocker(id, &up) != NULL;
+        bool up, other_up, on_pad = cross && (is(id, "up") || is(id, "down") || is(id, "left") || is(id, "right") || is(id, "ok"));
+        const char *quantity = rocker(id, &up);
+        bool half = quantity != NULL;
         Look look = blue && is(blue, id) ? LOOK_BLUE : red && is(red, id) ? LOOK_RED
                   : on_pad ? LOOK_CLEAR : half ? LOOK_SOLID : LOOK_KEY;
         int b = find_button(r, id);
@@ -219,8 +220,11 @@ static void learned_page(const Remote *r)
         }
         if (half) {
             lv_obj_set_style_radius(o, 44, 0);
-            bool paired = false;   // with its other half in the same column
-            for (int j = 0; j < n; j++) paired |= j != i && p[j].slot && p[j].x == p[i].x && p[j].w == p[i].w;
+            bool paired = false;   // with its other half on the page
+            for (int j = 0; j < n; j++) {
+                const char *other = p[j].slot ? rocker(p[j].slot->id, &other_up) : NULL;
+                paired |= other && is(other, quantity) && other_up != up;
+            }
             if (paired) lv_obj_add_event_cb(o, square_end, LV_EVENT_DRAW_MAIN_END, up ? o : NULL);
         }
         face(o, slot);
@@ -506,6 +510,13 @@ lv_obj_t *screen_button(int what, Look look, int x, int y, int w, int h)
     return button(lv_screen_active(), DO_PAGE, what, look, x, y, w, h);
 }
 
+lv_obj_t *screen_list(int x, int width) { return list(x, width); }
+
+lv_obj_t *screen_item(lv_obj_t *column, int what, Look look, int x, int y, int w, int h)
+{
+    return button(column, DO_PAGE, what, look, x, y, w, h);
+}
+
 void screen_arrow(int what) { arrow(DO_PAGE, what); }
 void screen_changed(void) { ui.dirty = true; }
 void screen_submit(Job job) { start(job); }
@@ -518,6 +529,7 @@ static void open_home(void)
 {
     ui.home = true;
     ui.dirty = true;
+    if (ui.index >= ui.library.count) ui.index = 0;   // the last remote was deleted
     ui.message_until = 0;
     if (ui.selected >= 0) ui.selected = ui.index;   // keep the D-pad on the remote just left
     ui.want_sync = true;
@@ -790,7 +802,10 @@ void ui_key(Key key, bool pressed)
 void ui_answer(const Answer *answer)
 {
     ui.busy = -1;
-    if (answer->kind == JOB_LISTEN || answer->kind == JOB_SAVE || (answer->kind == JOB_SEND && teach_on())) {
+    if (edit_on() && (answer->kind == JOB_SAVE || answer->kind == JOB_DELETE)) {
+        edit_answer(answer);
+        if (ui.dirty) build();
+    } else if (answer->kind == JOB_LISTEN || answer->kind == JOB_SAVE || (answer->kind == JOB_SEND && teach_on())) {
         teach_answer(answer);
         // at once, so that no finger meets the old screen; then the feedback
         if (ui.dirty && (answer->kind != JOB_LISTEN || teach_on())) build();
@@ -824,10 +839,14 @@ void ui_answer(const Answer *answer)
         if (answer->kind == JOB_SYNC) store.damaged = ui.store.damaged;   // only a load or a restore counts them
         bool changed = answer->kind == JOB_RESTORE || store.damaged != ui.store.damaged ||
                        store.backup_failed != ui.store.backup_failed || store.can_restore != ui.store.can_restore;
-        ui.restore_failed = answer->kind == JOB_RESTORE && !store.ok;
+        ui.restore_failed = answer->kind == JOB_RESTORE && !store.ok && !edit_on();   // Edit says so itself
         store.ok |= ui.store.ok;
         ui.store = store;
         if (changed && ui.home) ui.dirty = true;
+        if (answer->kind == JOB_RESTORE && edit_on()) {
+            edit_answer(answer);
+            build();
+        }
     }
     if (ui.waiting.on && (answer->kind == JOB_SYNC || answer->kind == JOB_LISTEN)) {
         ui.waiting.on = false;

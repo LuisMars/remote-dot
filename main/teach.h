@@ -10,6 +10,8 @@ typedef enum { LOOK_KEY, LOOK_SOLID, LOOK_CLEAR, LOOK_BLUE, LOOK_RED, LOOK_ACTIO
 // What teach.c gets from ui.c.
 lv_obj_t *screen_button(int what, Look look, int x, int y, int w, int h);   // a tap calls teach_tap(what)
 void screen_arrow(int what);        // the arrow at the top left, which does the same
+lv_obj_t *screen_list(int x, int width);   // a column below the bar that scrolls, and a button in one
+lv_obj_t *screen_item(lv_obj_t *column, int what, Look look, int x, int y, int w, int h);
 void screen_changed(void);          // draws it again at the next tick, or at once after an answer
 void screen_submit(Job job);
 int screen_busy(void);              // the JobKind outstanding, or -1

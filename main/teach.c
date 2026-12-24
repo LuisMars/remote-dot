@@ -6,7 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define STEPS      16     // no kind has more slots
+#define PAGES      2                      // of standard slots, as layout_pages_all counts them
+#define STEPS      (PAGES * PLACED_MAX)   // the most a walk can have
 #define SENDS_MORE 3
 #define QUIET_MS   300    // frames closer than this are one press, as learner_feed counts them
 #define RELEASE_MS 700    // of listening without the held signal, before it counts as a new press
@@ -36,12 +37,13 @@ static struct {
     char id[LABEL_MAX + 2];
     Slot named;
     Step walk[STEPS];    // every slot of the kind, in reading order
-    Placed skip[2];      // each page's More cell
+    Placed skip[PAGES];  // each page's More cell
     int steps, lit, page, choice;   // lit: a step, -1 when all are done; choice: the D-pad's kind, or -1
-    uint32_t skipped;
+    uint32_t skipped;    // a bit a step
     Learner learner;
     bool unwanted;       // the outstanding listen was cancelled
     bool unsaved, had;   // the lit button is not on flash; had: it was taught before, as in `before`
+    bool stored;         // a button reached flash
     Button before;
     bool test_due, failed;   // failed: the test send
     const Signal *sent;
@@ -60,6 +62,8 @@ static struct {
     lv_obj_t *prompt, *wave;
     bool ready;          // ir_ready() as the screen last showed it
 } t;
+
+_Static_assert(STEPS <= 8 * sizeof t.skipped, "a step needs a bit");
 
 // ---- feedback ----
 
@@ -200,6 +204,7 @@ static void plan(Kind kind)
     for (int i = 0; i < LAYOUTS[kind].count; i++) remote_set(all, LAYOUTS[kind].slots[i].id, &any, 1);
     remote_set(all, "x:skip", &any, 1);
     t.steps = 0;
+    assert(layout_pages_all(all) <= PAGES);
     for (int page = 0; page < layout_pages_all(all); page++) {
         Placed p[PLACED_MAX];
         int n = layout_place_all(all, page, p), first = t.steps;
@@ -226,7 +231,7 @@ static void begin(Remote *r, bool fresh, int index)
     t.fresh = fresh;
     t.index = index;
     t.test_due = !r->count;
-    t.failed = t.unsaved = false;
+    t.failed = t.unsaved = t.stored = false;
     t.skipped = 0;
     t.unwanted = screen_busy() == JOB_LISTEN;   // one from before
     t.held_n = t.last.n = 0;
@@ -357,7 +362,8 @@ static void leave(void)
     }
     if (t.fresh) enter_library();
     if (!t.single) screen_open(t.index);
-    else if (taught(0)) screen_named(t.index, t.id);
+    else if (t.stored) screen_named(t.index, t.id);
+    else if (t.from_menu && taught(0)) edit_button(t.remote, t.index, t.id);   // being taught again
     else if (t.from_menu) edit_open(t.remote, t.index);
     else screen_named(t.index, NULL);
 }
@@ -502,6 +508,7 @@ void teach_answer(const Answer *a)
             return;
         }
         t.unsaved = false;
+        t.stored = true;
         t.phase = WALK;
         if (!t.test_due && !(t.single && t.echo_step >= 0)) advance();
         else {

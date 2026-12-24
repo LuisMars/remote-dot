@@ -7,10 +7,13 @@
 void edit_reset(void);
 bool edit_on(void);
 void edit_open(Remote *r, int index);   // the Edit screen of the library's remote at index
+void edit_button(Remote *r, int index, const char *id);   // and the screen of one of its named buttons
 // Asks for a button's name, then teaches it. fresh: r is new, not in the library, and ours to free.
 // from_menu: going back leads to the Edit screen.
 void edit_add_button(Remote *r, bool fresh, int index, bool from_menu, const char *name);
 void edit_new_remote(Remote *r);        // a new remote, ours to free: its name, then its first button's
+
+void edit_answer(const Answer *answer);   // to JOB_SAVE, JOB_DELETE and JOB_RESTORE while edit_on()
 
 // While edit_on() only.
 void edit_build(void);

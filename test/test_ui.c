@@ -779,7 +779,7 @@ static void test_tv_keys(void)
     tap_text("TV");
     Placed placed[PLACED_MAX];
     assert(clickables(lv_screen_active()) == layout_place(r, 0, placed) + 2);   // the arrow and the title; the legend is no button
-    assert(says("OK") && says("Back") && !says("More"));
+    assert(says("OK") && says("Back") && says("More"));   // Input, channel and Menu are behind it
     lv_area_t ok, back;
     lv_obj_get_coords(find_label(lv_screen_active(), "OK"), &ok);
     lv_obj_get_coords(find_label(lv_screen_active(), "Back"), &back);
@@ -1275,6 +1275,7 @@ static void sent(void)
 }
 
 // Where the teaching screen puts a slot: everything taught, and one named button, whose cell is Skip.
+// Only on the page shown, the one with every cell drawn: two pages share places.
 static bool teach_spot(Kind kind, const char *id, Spot *found)
 {
     Remote *t = make(kind, "t", NULL);
@@ -1282,11 +1283,12 @@ static bool teach_spot(Kind kind, const char *id, Spot *found)
     bool there = false;
     for (int page = 0; page < layout_pages_all(t) && !there; page++) {
         Placed p[PLACED_MAX];
-        int n = layout_place_all(t, page, p);
-        for (int i = 0; i < n && !there; i++) {
+        int n = layout_place_all(t, page, p), drawn = 0;
+        for (int i = 0; i < n; i++) drawn += object_at(lv_screen_active(), p[i].x, p[i].y, p[i].w, p[i].h) != NULL;
+        for (int i = 0; drawn == n && i < n && !there; i++) {
             if (!p[i].slot || strcmp(p[i].slot->id, id)) continue;
             lv_obj_t *o = object_at(lv_screen_active(), p[i].x, p[i].y, p[i].w, p[i].h);
-            if (o) *found = (Spot){p[i].x + p[i].w / 2, p[i].y + p[i].h / 2, o}, there = true;
+            *found = (Spot){p[i].x + p[i].w / 2, p[i].y + p[i].h / 2, o}, there = true;
         }
     }
     free(t);
@@ -1417,16 +1419,16 @@ static void test_skip_and_jump(void)
     // a tap moves the light, and so does another before the cancel is answered
     tap_taught(TV, "mute");
     assert(listen_cancels == 2);
-    tap_taught(TV, "ch_down");
+    tap_taught(TV, "home");
     assert(listen_cancels == 2);
     cancelled();
-    assert(says("Press Channel down") && out);
+    assert(says("Press Home") && out);
     press(2, true);
     Remote *r = last.remote;
-    assert(r->count == 1 && remote_button(r, "ch_down") && !remote_button(r, "vol_up") && !remote_button(r, "mute"));
+    assert(r->count == 1 && remote_button(r, "home") && !remote_button(r, "vol_up") && !remote_button(r, "mute"));
     saved(true);
     tap_text("Not now");
-    LIT(TV, "mute");
+    LIT(TV, "vol_down");
 
     // the D-pad goes on to the second page, whose buttons can be tapped too
     for (int i = 0; i < 12 && !(lit(TV) && !strcmp(lit(TV), "up")); i++) {
@@ -1460,6 +1462,9 @@ static void test_walk(void)
     static const char *const names[] = {"TV", "Soundbar", "Fan", "Lights"};
     for (int k = 0; k < OTHER; k++) {
         add(names[k], 0, NULL);
+        char first[32];
+        snprintf(first, sizeof first, "teach_start_%s", LAYOUTS[k].id);
+        shot(first);
         unsigned seen = 0;
         for (int i = 0; i < LAYOUTS[k].count; i++) {
             const char *id = lit((Kind)k);
@@ -1707,9 +1712,9 @@ static void test_held_through_skip(void)
     tap_text("Skip");
     run(900);   // a cancel takes up to a second, and nobody listens meanwhile
     cancelled();
-    LIT(TV, "ch_up");
+    LIT(TV, "home");
     hold_on(1, true, 6);
-    assert(r->count == 2 && says("Press Channel up") && !says("Same as"));
+    assert(r->count == 2 && says("Press Home") && !says("Same as"));
 
     // one that was only heard once is held just as well
     press(7, false);
@@ -1718,7 +1723,7 @@ static void test_held_through_skip(void)
     run(900);   // a cancel takes up to a second, and nobody listens meanwhile
     cancelled();
     hold_on(7, false, 6);
-    assert(r->count == 2 && says("Press Back"));
+    assert(r->count == 2 && says("Press Volume down"));
 
     // and through a tap on another button
     press(6, false);
@@ -1768,7 +1773,7 @@ static void test_same_as(void)
 
     // the longest label fits; one that needs two presses is accepted on the next one too
     add("TV", 0, NULL);
-    for (int i = 0; i < 16 && !says("Press Channel down"); i++) {
+    for (int i = 0; i < 20 && !says("Press Channel down"); i++) {
         tap_text("Skip");
         cancelled();
     }
@@ -2595,6 +2600,385 @@ static void test_teach_again(void)
     assert(says("Add button") && !says("Teach buttons"));
 }
 
+// ---- Edit ----
+
+// From Home or from the remote's own screen.
+static void open_edit(const char *name)
+{
+    tap_text(name);
+    if (!says("Delete remote")) tap_text(name);
+    assert(says("Delete remote"));
+}
+
+// A row of Edit or of a list, scrolled into view and tapped.
+static void tap_row(const char *text)
+{
+    lv_obj_t *label = find_label(lv_screen_active(), text);
+    if (!label) printf("no row %s\n", text);
+    assert(label);
+    lv_obj_scroll_to_view(lv_obj_get_parent(label), LV_ANIM_OFF);
+    run(20);
+    tap_text(text);
+}
+
+static void done(bool ok)
+{
+    assert(out && (last.kind == JOB_SAVE || last.kind == JOB_DELETE || last.kind == JOB_RESTORE));
+    answer(ok);
+}
+
+static void test_edit_menu(void)
+{
+    Remote *r = make(TV, "TV", "power vol_up x:Netflix");
+    boot(FINE, 1, &r);
+    open_edit("TV");
+    shot("edit_menu");
+    static const char *const rows[] = {"Teach buttons", "Add button", "Named buttons", "Rename remote",
+                                       "Send each press", "Delete a button", "Restore from SD", "Delete remote"};
+    for (int i = 0; i < 8; i++) assert(says(rows[i]));
+    // the D-pad walks the rows in this order, and never starts on the last one
+    key(K_UP);
+    shot("edit_menu_focus");
+    for (int i = 0; i < 7; i++) key(K_DOWN);
+    shot("edit_menu_end");
+    key(K_DOWN);
+    key(K_ACTION);
+    assert(says("Delete TV and its SD backup?") && !jobs);
+    key(K_BACK);
+    // dragging scrolls and opens nothing
+    touch(250, 330, true);
+    for (int i = 1; i <= 8; i++) touch(250, 330 - i * 30, true);
+    touch(250, 90, false);
+    run(500);
+    assert(says("Teach buttons") && !jobs);
+    key(K_BACK);
+    assert(says("Vol"));
+
+    // a remote with nothing learned has nothing to delete or name
+    Remote *empty = make(FAN, "Fan", "");
+    boot(FINE, 1, &empty);
+    open_edit("Fan");
+    assert(!says("Named buttons") && !says("Delete a button") && says("Delete remote"));
+    shot("edit_menu_empty");
+}
+
+static void test_rename(void)
+{
+    Remote *two[] = {make(TV, "TV", NULL), make(FAN, "Fan", NULL)};
+    boot(FINE, 2, two);
+    open_edit("TV");
+    tap_row("Rename remote");
+    assert(field("TV") && !jobs);
+    shot("rename_remote");
+    go_home();   // the arrow: back to Edit, nothing saved
+    assert(says("Rename remote") && !jobs && !strcmp(two[0]->name, "TV"));
+    tap_row("Rename remote");
+    tap_key("Done");   // unchanged: nothing to save
+    assert(says("Rename remote") && !jobs);
+
+    tap_row("Rename remote");
+    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key(LV_SYMBOL_BACKSPACE);
+    type_keys("fan");
+    tap_key("Done");
+    assert(says("That name is used") && !jobs);
+    tap_key("Clear");
+    type_keys("den");
+    tap_key("Done");
+    assert(last.kind == JOB_SAVE && last.remote == two[0] && !strcmp(two[0]->name, "den") && says("Saving..."));
+    done(true);
+    assert(says("Edit den"));
+
+    // a save that fails puts the name back, and can be tried again
+    tap_row("Rename remote");
+    type_keys("x");
+    memset(feels, 0, sizeof feels);
+    tap_key("Done");
+    done(false);
+    assert(says("Could not save") && !strcmp(two[0]->name, "den") && feels[FEEL_FAILED] == 1);
+    shot("save_failed");
+    tap_text("Try again");
+    assert(last.kind == JOB_SAVE && !strcmp(two[0]->name, "denx"));
+    done(false);
+    go_home();   // given up
+    assert(says("Edit den") && !strcmp(two[0]->name, "den"));
+}
+
+static void test_sends_row(void)
+{
+    Remote *r = make(TV, "TV", "power");
+    boot(FINE, 1, &r);
+    open_edit("TV");
+    assert(says("Send each press: once") && says("3 times if presses are missed"));
+    tap_row("Send each press");
+    assert(last.kind == JOB_SAVE && r->sends == 3);
+    done(true);
+    assert(says("Send each press: 3 times"));
+    shot("edit_thrice");
+    tap_row("Send each press");
+    done(false);
+    assert(says("Could not save") && r->sends == 3);
+    key(K_BACK);
+    assert(says("Send each press: 3 times"));
+}
+
+static void test_named_buttons(void)
+{
+    Remote *r = make(TV, "TV", "power x:Netflix x:Guide");
+    boot(FINE, 1, &r);
+    open_edit("TV");
+    tap_row("Named buttons");
+    assert(says("Netflix") && says("Guide") && !jobs);
+    shot("named_list");
+    tap_text("Netflix");
+    assert(says("Teach again") && says("Rename") && says("Delete"));
+    shot("named_button");
+
+    // teaching it again: only a new signal that is saved replaces the old
+    const Signal was = *named_signal(r, "Netflix"), other = *named_signal(r, "Guide");
+    tap_text("Teach again");
+    assert(says("Press Netflix") && out && last.kind == JOB_LISTEN);
+    shot("teach_named_retaught");
+    tap_text("Cancel");
+    assert(says("Teach again") && signal_match(named_signal(r, "Netflix"), &was));
+    cancelled();
+    tap_text("Teach again");
+    press(5, true);
+    saved(false);
+    go_home();
+    assert(says("Teach again") && signal_match(named_signal(r, "Netflix"), &was));
+    tap_text("Teach again");
+    press(5, true);
+    saved(true);
+    assert(selected("Netflix") && !signal_match(named_signal(r, "Netflix"), &was) &&
+           signal_match(named_signal(r, "Guide"), &other) && r->count == 3 && r->sends == 1 && !out);
+
+    // renaming keeps its place and its signal
+    open_edit("TV");
+    tap_row("Named buttons");
+    tap_text("Netflix");
+    jobs = 0;
+    tap_text("Rename");
+    assert(field("Netflix"));
+    go_home();
+    assert(says("Teach again") && !jobs && named_signal(r, "Netflix"));
+    tap_text("Rename");
+    tap_key("Clear");
+    type_keys("guide");
+    tap_key("Done");
+    assert(says("That name is used"));
+    tap_key("Clear");
+    type_keys("films");
+    tap_key("Done");
+    assert(last.kind == JOB_SAVE && !strcmp(r->buttons[1].id, "x:films") && r->count == 3);
+    done(false);
+    assert(!strcmp(r->buttons[1].id, "x:Netflix"));
+    tap_text("Try again");
+    done(true);
+    assert(says("Teach again") && says("films"));
+
+    // a change of case only is a change
+    tap_text("Rename");
+    tap_key(LV_SYMBOL_BACKSPACE);
+    tap_key("ABC");
+    tap_key("S");
+    tap_key("Done");
+    assert(last.kind == JOB_SAVE && !strcmp(r->buttons[1].id, "x:filmS"));
+    done(true);
+
+    // deleting asks, with Cancel selected
+    jobs = 0;
+    tap_text("Delete");
+    assert(says("Delete filmS?") && says("Cancel"));
+    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Cancel")), COLOR_BLUE));
+    shot("delete_button");
+    key(K_ACTION);
+    assert(says("Teach again") && !jobs && r->count == 3);
+    tap_text("Delete");
+    key(K_RIGHT);
+    shot("delete_button_chosen");
+    key(K_LEFT);
+    key(K_BACK);
+    assert(says("Teach again") && !jobs && r->count == 3);
+    tap_text("Delete");
+    key(K_RIGHT);
+    key(K_ACTION);
+    assert(last.kind == JOB_SAVE && r->count == 2);
+    done(false);
+    assert(says("Could not save") && r->count == 3 && !strcmp(r->buttons[1].id, "x:filmS"));
+    tap_text("Try again");
+    done(true);
+    assert(says("Named buttons") && says("Guide") && !says("filmS") && r->count == 2);
+
+    // the last one: nothing left to list
+    tap_text("Guide");
+    tap_text("Delete");
+    tap_text("Delete");
+    done(true);
+    assert(says("Edit TV") && !says("Named buttons") && r->count == 1);
+    go_home();
+    assert(!says("More"));
+}
+
+static void test_delete_buttons(void)
+{
+    Remote *r = make(TV, "TV", "power vol_up x:Netflix");
+    boot(FINE, 1, &r);
+    open_edit("TV");
+    tap_row("Delete a button");
+    assert(says("Power") && says("Volume up") && says("Netflix"));
+    shot("delete_list");
+    tap_text("Volume up");
+    assert(says("Delete Volume up?"));
+    tap_text("Cancel");
+    assert(says("Netflix") && r->count == 3);
+    key(K_RIGHT);
+    key(K_ACTION);
+    assert(says("Delete Volume up?"));
+    tap_text("Delete");
+    assert(last.kind == JOB_SAVE && r->count == 2 && !remote_button(r, "vol_up"));
+    done(true);
+    assert(says("Delete a button") && !says("Volume up") && says("Netflix"));
+    tap_text("Netflix");
+    tap_text("Delete");
+    done(true);
+    tap_text("Power");
+    tap_text("Delete");
+    done(true);
+    assert(says("Edit TV") && !says("Delete a button") && !r->count);
+    go_home();
+    assert(says("No buttons yet") && says("Learn buttons"));
+    shot("all_deleted");
+
+    Remote *heater = make(OTHER, "Heater", "x:On");
+    boot(FINE, 1, &heater);
+    open_edit("Heater");
+    tap_row("Delete a button");
+    tap_text("On");
+    tap_text("Delete");
+    done(true);
+    go_home();
+    assert(says("No buttons yet") && says("Add button"));
+}
+
+static void test_delete_remote(void)
+{
+    Remote *two[] = {make(TV, "Living room", NULL), make(FAN, "Fan", NULL)};
+    boot(FINE, 2, two);
+    open_edit("Living room");
+    tap_row("Delete remote");
+    assert(says("Delete Living room and its SD backup?") && !jobs);
+    assert(is_colour(lv_obj_get_parent(find_label(lv_screen_active(), "Cancel")), COLOR_BLUE));
+    shot("delete_remote");
+    tap_text("Cancel");
+    assert(says("Delete remote") && library->count == 2 && !jobs);
+    tap_row("Delete remote");
+    key(K_ACTION);
+    assert(says("Delete remote") && !jobs);
+
+    tap_row("Delete remote");
+    tap_text("Delete");
+    assert(last.kind == JOB_DELETE && last.remote == two[0] && says("Deleting...") && library->count == 2);
+    done(false);
+    assert(says("Could not delete") && library->count == 2);
+    shot("delete_failed");
+    tap_text("Try again");
+    assert(last.kind == JOB_DELETE && last.remote == two[0]);
+    done(true);
+    assert(library->count == 1 && library->items[0] == two[1] && says("Living room deleted") && !says("backup"));
+    shot("deleted");
+    tap_text("OK");
+    assert(says("Remotes") && says("Fan") && !says("Living"));
+
+    // without a card the backup stays
+    answer(true);
+    open_edit("Fan");
+    tap_row("Delete remote");
+    tap_text("Delete");
+    assert(last.kind == JOB_DELETE);
+    Answer a = {.kind = JOB_DELETE, .ok = true, .store = {.ok = true, .backup_kept = true}};
+    reply(a);
+    assert(says("Fan deleted") && says("The backup on the card was not deleted.") && !library->count);
+    shot("deleted_backup_kept");
+    key(K_ACTION);
+    assert(says("No remotes yet"));
+}
+
+// Edit changes nothing while a job may be reading the remotes.
+static void test_edit_waits(void)
+{
+    Remote *r = make(TV, "TV", "power");
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    go_home();
+    assert(last.kind == JOB_SYNC && out);
+    open_edit("TV");
+    tap_row("Send each press");
+    assert(r->sends == 1 && last.kind == JOB_SYNC && says("One moment"));
+    answer(true);
+    run(20);
+    assert(r->sends == 3 && last.kind == JOB_SAVE);
+    done(true);
+
+    go_home();
+    go_home();
+    open_edit("TV");
+    tap_row("Delete remote");
+    tap_text("Delete");
+    assert(last.kind == JOB_SYNC && library->count == 1 && !says("deleted"));
+    answer(true);
+    run(20);
+    assert(last.kind == JOB_DELETE);
+    done(true);
+}
+
+static void restore_answer(bool ok, bool backup_failed, Remote *found)
+{
+    assert(last.kind == JOB_RESTORE && out);
+    if (found) library->items[library->count++] = found;
+    reply((Answer){.kind = JOB_RESTORE, .ok = ok, .store = {.ok = ok, .backup_failed = backup_failed}});
+}
+
+static void test_edit_restore(void)
+{
+    Remote *r = make(TV, "TV", "power");
+    r->order = 5;
+    boot(FINE, 1, &r);
+    open_edit("TV");
+    static const struct { bool ok, failed; const char *says, *shot; } cases[] = {
+        {true, false, "Nothing to restore", "restore_nothing"},
+        {false, false, "No card found", "restore_no_card"},
+        {false, true, "Restore failed. Check SD card", "restore_failed"},
+    };
+    for (int i = 0; i < 3; i++) {
+        tap_row("Restore from SD");
+        assert(says("Restoring from SD..."));
+        restore_answer(cases[i].ok, cases[i].failed, NULL);
+        assert(says(cases[i].says));
+        shot(cases[i].shot);
+        tap_text("OK");
+        assert(says("Edit TV"));
+    }
+    tap_row("Restore from SD");
+    restore_answer(true, false, make(FAN, "Fan", NULL));
+    assert(says("Restored 1 remote") && !says("remotes"));
+    key(K_BACK);
+    tap_row("Restore from SD");
+    // two more, one of them sorting before the remote being edited
+    Remote *first = make(LIGHTS, "Lamp", NULL);
+    library->items[2] = library->items[1];
+    library->items[1] = library->items[0];
+    library->items[0] = first;
+    library->count = 3;
+    restore_answer(true, false, make(SOUNDBAR, "Bar", NULL));
+    assert(says("Restored 2 remotes"));
+    shot("restore_done");
+    key(K_ACTION);
+    assert(says("Edit TV"));
+    go_home();
+    assert(says("Vol") == false && says("TV"));   // still the same remote
+}
+
 // The faces of the playback buttons, drawn like the play and pause the soundbar has.
 static void test_playback_icons(void)
 {
@@ -2614,6 +2998,59 @@ static void test_playback_icons(void)
     assert(!strcmp(lv_label_get_text(lv_obj_get_child(keys[3], 0)), LV_SYMBOL_PAUSE));
     usable("playback_icons");
     capture("playback_icons");
+}
+
+// ---- Playback ----
+
+// Whether the button is squared off near its lower left corner, where a rocker's two halves meet.
+static bool squared(Spot s)
+{
+    lv_area_t a;
+    lv_obj_get_coords(s.obj, &a);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(NULL);
+    return (pixels[a.y2 - 6][a.x1 + 6] & 0xFFFFFF) == (lv_color_to_u32(lv_obj_get_style_bg_color(s.obj, 0)) & 0xFFFFFF);
+}
+
+static void test_volume_halves(void)
+{
+    static const struct { const char *ids; bool paired; } cases[] = {{"vol_up mute", false}, {"vol_up vol_down", true},
+                                                                      {"vol_up vol_down mute", true}};
+    for (int i = 0; i < 3; i++) {
+        Remote *r = make(TV, "TV", cases[i].ids);
+        boot(FINE, 1, &r);
+        tap_text("TV");
+        assert(squared(spot(r, 0, "vol_up")) == cases[i].paired);
+    }
+}
+
+#define OLD_TV "power input mute back up home left ok right menu down vol_up vol_down ch_up ch_down"
+
+// A TV saved before it had playback buttons.
+static void test_old_tv(void)
+{
+    Remote *old = make(TV, "TV", OLD_TV);
+    static char saved_text[64 * 1024];
+    size_t len = remote_format(old, saved_text, sizeof saved_text);
+    assert(len);
+    Remote *r = calloc(1, sizeof *r);
+    bool loaded = remote_parse(r, saved_text, len);
+    assert(loaded && r->count == 15);
+    free(old);
+    boot(FINE, 1, &r);
+    tap_text("TV");
+    Placed p[PLACED_MAX];
+    for (int page = 0; page < layout_pages(r); page++) {
+        int n = layout_place(r, page, p);
+        assert(find(p, n, "rewind") < 0 && find(p, n, "play") < 0 && find(p, n, "forward") < 0 &&
+               find(p, n, "pause") < 0);
+    }
+    shot("tv_without_playback");
+    tap_text("TV");
+    tap_text("Teach buttons");
+    assert(says("Press Rewind") && out);
+    LIT(TV, "rewind");
+    shot("teach_rewind");
 }
 
 int main(int argc, char **argv)
@@ -2674,6 +3111,16 @@ int main(int argc, char **argv)
     test_done_add();
     test_other();
     test_teach_again();
+    test_edit_menu();
+    test_rename();
+    test_sends_row();
+    test_named_buttons();
+    test_delete_buttons();
+    test_delete_remote();
+    test_edit_waits();
+    test_edit_restore();
+    test_volume_halves();
+    test_old_tv();
 
     puts("UI tests passed");
     lv_deinit();
