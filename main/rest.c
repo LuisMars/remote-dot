@@ -73,6 +73,8 @@ bool saver_touch(Saver *s, bool pressed, uint32_t now_ms)
         s->finger = true;
         // only a panel that is off hides what is touched: not one whose sleep was not accepted
         if (!s->off && s->rest.glass == GLASS_OFF) s->rest.glass = GLASS_DIM;
+        // and one whose wake was not accepted still does, whatever the glass is wanted to be
+        if (s->off) s->rest.eat_touch = true;
         return saver_use(s, USE_TOUCH, now_ms);
     }
     if (!s->finger) return true;

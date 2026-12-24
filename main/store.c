@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "kode.h"
 
@@ -148,9 +149,13 @@ static bool recover(const char *dir, Entry *e, Remote *scratch)
     State left = read_remote(dir, e->file, "tmp", scratch);
     if (left == FAILED) return false;
     if (e->txt) {
-        // stale, unless it is the only good copy
-        if (left != FOUND || read_remote(dir, e->file, "txt", scratch) == FOUND) kode_file_delete(tmp);
-    } else if (left == BAD) {
+        State kept = left == FOUND ? read_remote(dir, e->file, "txt", scratch) : FOUND;
+        if (kept == FOUND) kode_file_delete(tmp);   // stale, or not a good copy itself
+        if (kept != BAD) return true;               // one that only cannot be read stays, and so does the .tmp
+        if (!kode_file_delete(txt)) return false;   // damaged: the .tmp is the only good copy
+        e->txt = false;
+    }
+    if (left == BAD) {
         kode_file_delete(tmp);
     } else if (left == FOUND) {
         if (!kode_file_move(tmp, txt)) return false;
@@ -251,7 +256,7 @@ static bool restore_one(const Entry *e, Remote *scratch, bool *backup_failed)
     return ok;
 }
 
-void store_new_file(char file[9])
+bool store_new_file(char file[9])
 {
     for (int tries = 0; tries < 16; tries++) {
         snprintf(file, 9, "%08" PRIx32, kode_random(0, UINT32_MAX));
@@ -265,8 +270,10 @@ void store_new_file(char file[9])
             path_of(path, SD, file, ends[i]);
             used = used || there(path) == FOUND;
         }
-        if (!used) return;
+        if (!used) return true;
     }
+    file[0] = 0;
+    return false;
 }
 
 StoreResult store_load(Library *lib)
@@ -354,16 +361,59 @@ StoreResult store_sync(const Library *lib)
     return result;
 }
 
+// A remote brought back may repeat the name, or the place on Home, of one made since. It gets a free one.
+static bool settle(Remote *r, const Library *lib)
+{
+    bool changed = false;
+    char name[LABEL_MAX];
+    memcpy(name, r->name, sizeof name);
+    for (int number = 2, i = 0; i < lib->count; i++) {
+        if (strcasecmp(lib->items[i]->name, r->name)) continue;
+        char end[16];
+        int length = snprintf(end, sizeof end, " %d", number++);
+        snprintf(r->name, sizeof r->name, "%.*s%s", LABEL_MAX - 1 - length, name, end);
+        changed = true;
+        i = -1;   // against all of them again
+    }
+    uint32_t last = 0;
+    bool taken = false;
+    for (int i = 0; i < lib->count; i++) {
+        taken |= lib->items[i]->order == r->order;
+        if (lib->items[i]->order > last) last = lib->items[i]->order;
+    }
+    if (taken) r->order = last + 1;
+    return changed || taken;
+}
+
+// Saves what settle changed. If that fails the remote keeps what its file says.
+static void settle_and_save(Remote *r, const Library *lib, bool *backup_failed)
+{
+    char name[LABEL_MAX];
+    uint32_t order = r->order;
+    memcpy(name, r->name, sizeof name);
+    if (!settle(r, lib)) return;
+    StoreResult saved = store_save(r);
+    *backup_failed |= saved.backup_failed;
+    if (!saved.ok) {
+        memcpy(r->name, name, sizeof name);
+        r->order = order;
+    }
+}
+
 StoreResult store_restore(Library *lib)
 {
     StoreResult result = {0};
-    if (!card_ready(&result.backup_failed)) return result;
+    if (!card_ready(&result.backup_failed)) {
+        result.no_card = !result.backup_failed;
+        return result;
+    }
     Remote *spare = calloc(1, sizeof *spare);
     if (!spare) return result;
     result.ok = true;
     kode_file_create_folder(FLASH);
     int count;
     Entry *entries = scan_card(&count, spare, &result.backup_failed);
+    if (!entries && result.backup_failed) result.ok = false;   // the card could not be listed
 
     Library found = {0};
     for (int i = 0; i < count; i++) {
@@ -383,6 +433,7 @@ StoreResult store_restore(Library *lib)
         int at = 0;
         while (memcmp(entries[at].file, r->file, 8)) at++;
         if (spare && restore_one(&entries[at], spare, &result.backup_failed)) {
+            settle_and_save(r, lib, &result.backup_failed);
             insert(lib, REMOTES_MAX, &r);
         } else {
             result.ok = false;

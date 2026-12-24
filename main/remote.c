@@ -564,9 +564,30 @@ Button *remote_button(Remote *r, const char *id)
     return NULL;
 }
 
+// Some bytes of the file text; not NUL-terminated.
+typedef struct { const char *p; size_t len; } Span;
+
+// 1 to 24 bytes of printable ASCII
+static bool is_label(Span s)
+{
+    if (!s.len || s.len >= LABEL_MAX) return false;
+    for (size_t i = 0; i < s.len; i++)
+        if (s.p[i] < 0x20 || s.p[i] > 0x7E) return false;
+    return true;
+}
+
+// A slot of the kind, or "x:" and a name a file can hold.
+static bool id_valid(Kind kind, const char *id)
+{
+    if (strncmp(id, "x:", 2)) return find_slot(kind, id) != NULL;
+    return is_label((Span){id + 2, strlen(id + 2)});
+}
+
 bool remote_set(Remote *r, const char *id, const Signal *s, int count)
 {
-    if (count < 1 || count > 2 || strlen(id) >= sizeof r->buttons[0].id) return false;
+    if (count < 1 || count > 2 || !id_valid(r->kind, id)) return false;
+    for (int i = 0; i < count; i++)
+        if (!s[i].n || s[i].n > SIGNAL_MAX) return false;
     Button *b = remote_button(r, id);
     if (!b) {
         if (r->count >= BUTTONS_MAX) return false;
@@ -590,18 +611,6 @@ bool remote_remove(Remote *r, const char *id)
     return true;
 }
 
-// Some bytes of the file text; not NUL-terminated.
-typedef struct { const char *p; size_t len; } Span;
-
-// 1 to 24 bytes of printable ASCII
-static bool is_label(Span s)
-{
-    if (!s.len || s.len >= LABEL_MAX) return false;
-    for (size_t i = 0; i < s.len; i++)
-        if (s.p[i] < 0x20 || s.p[i] > 0x7E) return false;
-    return true;
-}
-
 int button_sends(const Remote *r, const Button *b) { return b->sends ? b->sends : r->sends; }
 
 const char *button_label(Kind kind, const char *id)
@@ -609,13 +618,6 @@ const char *button_label(Kind kind, const char *id)
     if (!strncmp(id, "x:", 2)) return id + 2;
     const Slot *s = find_slot(kind, id);
     return s ? s->label : id;
-}
-
-// A slot of the kind, or "x:" and a name a file can hold.
-static bool id_valid(Kind kind, const char *id)
-{
-    if (strncmp(id, "x:", 2)) return find_slot(kind, id) != NULL;
-    return is_label((Span){id + 2, strlen(id + 2)});
 }
 
 bool remote_copy(Remote *r, const char *id, const Remote *from, int at)
@@ -760,6 +762,9 @@ bool remote_unlink(Remote *r, const char *tag)
 
 bool tag_look(TagSeen *s, const char *tag, uint32_t now_ms)
 {
+    // looks that stopped, as with the screen off, do not add up: misses count only in a row
+    if (now_ms - s->looked_ms > TAG_GONE_MS) s->misses = 0;
+    s->looked_ms = now_ms;
     if (!*tag) {
         // a single empty look says nothing: the reader misses now and then, and may not have looked for long
         if (s->misses < 2) s->misses++;
@@ -773,8 +778,23 @@ bool tag_look(TagSeen *s, const char *tag, uint32_t now_ms)
     return fresh;
 }
 
+// Whether what a file would say of r can be read back.
+static bool writable(const Remote *r)
+{
+    if (r->kind >= KIND_COUNT || (r->sends != 1 && r->sends != 3)) return false;
+    const char *end = memchr(r->name, 0, sizeof r->name);
+    if (!end || !is_label((Span){r->name, (size_t)(end - r->name)})) return false;
+    for (int i = 0; i < r->count; i++) {
+        const Button *b = &r->buttons[i];
+        if (!id_valid(r->kind, b->id) || b->count < 1 || b->count > 2) return false;
+        if (b->sends && b->sends != 1 && b->sends != 3) return false;
+    }
+    return true;
+}
+
 size_t remote_format(const Remote *r, char *out, size_t cap)
 {
+    if (!writable(r)) return 0;
     Writer w = {out, cap, 0, false};
     put(&w, "remote-dot 1\nkind %s\nname %s\norder %lu\nsends %d\n",
         LAYOUTS[r->kind].id, r->name, (unsigned long)r->order, r->sends);
@@ -832,7 +852,7 @@ static bool number(Span *line, uint32_t max, uint32_t *out)
     size_t i = 0;
     for (; i < line->len && line->p[i] >= '0' && line->p[i] <= '9'; i++) {
         uint32_t digit = (uint32_t)(line->p[i] - '0');
-        if (value > (max - digit) / 10) return false;
+        if (digit > max || value > (max - digit) / 10) return false;
         value = value * 10 + digit;
     }
     if (!i) return false;

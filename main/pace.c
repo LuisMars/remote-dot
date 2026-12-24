@@ -30,3 +30,12 @@ void pace_answered(Pace *p, bool gone, uint32_t from_ms)
     p->gone = gone;
     p->at_ms = from_ms;
 }
+
+bool link_wait(const Link *link, uint32_t limit_ms, uint32_t step_ms)
+{
+    if (link->ready()) return true;
+    link->ask();
+    for (uint32_t start = link->now(); !link->ready(); link->pause(step_ms))
+        if (link->stop() || link->now() - start >= limit_ms) return false;
+    return true;
+}

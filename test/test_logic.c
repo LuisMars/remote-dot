@@ -662,6 +662,10 @@ static void test_tag_scan(void)
     assert(!tag_look(&s, "", 907000) && !tag_look(&s, "", 907500) && !tag_look(&s, TAG4, 907600));
     // another tag is new at once
     assert(tag_look(&s, TAG7, 66100) && tag_look(&s, TAG4, 66200));
+    // one miss before the screen goes off and one after it wakes are not two in a row
+    s = (TagSeen){0};
+    assert(tag_look(&s, TAG4, 1000) && !tag_look(&s, "", 2200) && !tag_look(&s, "", 300000));
+    assert(!tag_look(&s, TAG4, 301200));
     // the clock wraps
     assert(!tag_look(&s, TAG4, UINT32_MAX - 500) && !tag_look(&s, "", 500) && !tag_look(&s, "", 1000));
     assert(!tag_look(&s, TAG4, 1100));
@@ -1013,6 +1017,23 @@ static void test_saver(void)
     saver_use(&s, USE_KEY, 1501001);
     assert(said("sleep0 "));
 
+    // a wake that is not accepted: the panel is dark, so every touch only asks for the wake again
+    saver_start(&s, &FAKE, 80, 0);
+    saver_step(&s, false, false, DIM_AFTER_MS);
+    saver_step(&s, false, false, OFF_AFTER_MS);
+    *did = 0;
+    refuse = true;
+    assert(!saver_touch(&s, true, 100000) && said("sleep0 "));
+    saver_touch(&s, false, 100100);
+    assert(!saver_touch(&s, true, 100200));
+    saver_touch(&s, false, 100300);
+    saver_step(&s, false, false, 100400);
+    *did = 0;
+    refuse = false;
+    saver_step(&s, false, false, 101000);
+    assert(said("sleep0 bright80 "));
+    assert(saver_touch(&s, true, 101100) && saver_touch(&s, false, 101200));
+
     // a level under the lowest is not asked for
     saver_start(&s, &FAKE, 10, 0);
     saver_step(&s, false, false, DIM_AFTER_MS);
@@ -1028,7 +1049,7 @@ static void test_hostile(void)
     assert(!BYTES(HEAD "button ok\0\nraw 1\nend\n"));
     assert(!BYTES(HEAD "button x:a\0b\nraw 1\nend\n"));
     assert(!BYTES(HEAD "button ok\nraw 1\0\nend\n"));
-    assert(!BYTES(HEAD "end\0"));
+    assert(!BYTES(HEAD "end\0\n"));
 
     // very long lines
     static char longline[200000];
@@ -1762,11 +1783,11 @@ static void test_store_recovery(void)
         assert(reload(&lib).ok && !has(tmp));
         if (!d) assert(holds(txt, OLD));
 
-        // a complete tmp is not deleted when its txt is damaged
+        // a complete tmp beside a damaged txt is the only good copy: it takes its place
         fresh();
         put_file(txt, CUT);
         put_file(tmp, NEW);
-        assert(reload(&lib).ok && holds(txt, CUT) && holds(tmp, NEW));
+        assert(reload(&lib).ok && holds(txt, NEW) && !has(tmp));
     }
 
     // only our own names are touched
@@ -2107,6 +2128,151 @@ static void test_store_failures(void)
     drop(&lib);
 }
 
+// The link: asked for once, then waited for.
+static uint32_t link_now, link_up_at;
+static int link_asked;
+static bool link_given_up;
+static bool fake_ready(void) { return link_now >= link_up_at; }
+static void fake_ask(void) { link_asked++; }
+static bool fake_stop(void) { return link_given_up; }
+static uint32_t fake_now(void) { return link_now; }
+static void fake_pause(uint32_t ms) { link_now += ms; }
+static const Link LINK = {fake_ready, fake_ask, fake_stop, fake_now, fake_pause};
+
+static void test_link_wait(void)
+{
+    // there already: nothing is asked
+    link_now = 100, link_up_at = 0, link_asked = 0, link_given_up = false;
+    assert(link_wait(&LINK, 15000, 100) && !link_asked && link_now == 100);
+    // one request, however long it takes to come
+    link_up_at = 3000;
+    assert(link_wait(&LINK, 15000, 100) && link_asked == 1 && link_now == 3000);
+    // one that does not come is given up after the limit, and asked for again the next time
+    link_now = 100, link_up_at = UINT32_MAX, link_asked = 0;
+    assert(!link_wait(&LINK, 15000, 100) && link_asked == 1 && link_now == 15100);
+    assert(!link_wait(&LINK, 15000, 100) && link_asked == 2);
+    // nobody waits any more
+    link_given_up = true;
+    link_now = 100;
+    assert(!link_wait(&LINK, 15000, 100) && link_now == 100);
+}
+
+// What a file could not hold is refused when it is set, and never written.
+static void test_refused(void)
+{
+    static char text[4096];
+    Signal s = nec(1);
+    made = (Remote){.kind = TV, .name = "TV", .sends = 1};
+    static const char *const bad[] = {"", "x:", "swing", "nope", "x:a\nb", "x:abcdefghijklmnopqrstuvwxy"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) assert(!remote_set(&made, bad[i], &s, 1));
+    Signal empty = {0};
+    assert(!remote_set(&made, "power", &empty, 1) && !made.count);
+    assert(remote_set(&made, "power", &s, 1) && remote_format(&made, text, sizeof text));
+    got = made;
+    made.sends = 2;
+    assert(!remote_format(&made, text, sizeof text));
+    made = got;
+    made.name[0] = 0;
+    assert(!remote_format(&made, text, sizeof text));
+    made = got;
+    strcpy(made.name, "a\nkind fan");
+    assert(!remote_format(&made, text, sizeof text));
+    made = got;
+    strcpy(made.buttons[0].id, "x:a\nb");
+    assert(!remote_format(&made, text, sizeof text));
+    made = got;
+    made.buttons[0].sends = 2;
+    assert(!remote_format(&made, text, sizeof text));
+    made = got;
+    made.buttons[0].count = 0;
+    assert(!remote_format(&made, text, sizeof text));
+}
+
+static void test_store_leftovers(void)
+{
+    static Library lib;
+    // a good .tmp beside a damaged .txt is used, with no card at all
+    fresh();
+    put_file(F(A ".txt"), CUT);
+    put_file(F(A ".tmp"), NEW);
+    StoreResult result = reload(&lib);
+    assert(result.ok && !result.damaged && lib.count == 1 && !strcmp(lib.items[0]->name, "New"));
+    assert(holds(F(A ".txt"), NEW) && !has(F(A ".tmp")));
+    // and on the card
+    drop(&lib);
+    fresh();
+    put_file(S(A ".txt"), CUT);
+    put_file(S(A ".tmp"), NEW);
+    assert(store_restore(&lib).ok && lib.count == 1 && !strcmp(lib.items[0]->name, "New"));
+    assert(holds(S(A ".txt"), NEW) && !has(S(A ".tmp")));
+    // a .txt that only cannot be read is left alone
+    drop(&lib);
+    fresh();
+    put_file(F(A ".txt"), OLD);
+    put_file(F(A ".tmp"), NEW);
+    fake_unreadable(F(A ".txt"));
+    reload(&lib);
+    fake_unreadable(NULL);
+    assert(holds(F(A ".txt"), OLD));
+
+    // what stopped a restore is told apart: no card, and a card that cannot be listed
+    drop(&lib);
+    fresh();
+    put_file(S(A ".txt"), OLD);
+    fake_card(false);
+    result = store_restore(&lib);
+    assert(!result.ok && result.no_card && !result.backup_failed);
+    fake_card(true);
+    fake_fail(3, false);   // the listing
+    result = store_restore(&lib);
+    fake_fail(0, false);
+    assert(!result.ok && !result.no_card && result.backup_failed && !lib.count);
+    // and storage of its own that does not take it: some one failed call shows as that
+    bool told = false;
+    for (int n = 4; n < 30; n++) {
+        drop(&lib);
+        fresh();
+        put_file(S(A ".txt"), OLD);
+        fake_fail(n, false);
+        result = store_restore(&lib);
+        fake_fail(0, false);
+        assert(!result.no_card);
+        told |= !result.ok && !result.backup_failed;
+    }
+    assert(told);
+
+    // a restored remote does not repeat a name or a place on Home
+    drop(&lib);
+    fresh();
+    put_file(F(B ".txt"), TEXT("Old", "1"));
+    put_file(S(A ".txt"), TEXT("old", "1"));
+    put_file(S("0000000c.txt"), TEXT("Old 2", "1"));
+    assert(reload(&lib).ok && lib.count == 1);
+    assert(store_restore(&lib).ok && lib.count == 3);
+    assert(!strcmp(lib.items[0]->name, "Old") && lib.items[0]->order == 1);
+    assert(!strcmp(lib.items[1]->name, "old 2") && lib.items[1]->order == 2);
+    assert(!strcmp(lib.items[2]->name, "Old 2 2") && lib.items[2]->order == 3);
+    assert(holds(F(A ".txt"), TEXT("old 2", "2")) && holds(S(A ".txt"), TEXT("old 2", "2")));
+    assert(reload(&lib).ok && lib.count == 3 && !strcmp(lib.items[2]->name, "Old 2 2"));
+    // a long name gives way to the number
+    drop(&lib);
+    fresh();
+    put_file(F(B ".txt"), TEXT("abcdefghijklmnopqrstuvwx", "1"));
+    put_file(S(A ".txt"), TEXT("abcdefghijklmnopqrstuvwx", "2"));
+    assert(reload(&lib).ok && store_restore(&lib).ok && lib.count == 2);
+    assert(!strcmp(lib.items[1]->name, "abcdefghijklmnopqrstuv 2") && lib.items[1]->order == 2);
+    drop(&lib);
+
+    // no name is handed out when none can be told to be free
+    fresh();
+    char file[9] = "x";
+    fake_fail(1, true);
+    bool ok = store_new_file(file);
+    fake_fail(0, false);
+    assert(!ok && !*file);
+    assert(store_new_file(file) && strlen(file) == 8);
+}
+
 // A cue must not clip, start or stop hard, or jump between samples: all of that is heard as a click.
 static void test_chimes(void)
 {
@@ -2163,6 +2329,9 @@ int main(void)
     test_store_restore();
     test_store_many();
     test_store_failures();
+    test_link_wait();
+    test_refused();
+    test_store_leftovers();
     test_chimes();
     puts("logic ok");
     return 0;

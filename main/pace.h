@@ -24,6 +24,17 @@ uint32_t motion_every(const Watch *w);   // ms from one sample to the next; 0: n
 // ms of rest after a look; 0: no look. None with the screen off, or a tag lying near would keep waking it.
 uint32_t tag_every(const Watch *w);
 
+// The link to the infrared hardware, which is asked for and then waited for.
+typedef struct {
+    bool (*ready)(void);
+    void (*ask)(void);
+    bool (*stop)(void);              // whoever waits has given up
+    uint32_t (*now)(void);           // ms
+    void (*pause)(uint32_t ms);
+} Link;
+// true once it is ready. Asked for once, looked at every step_ms, given up after limit_ms.
+bool link_wait(const Link *link, uint32_t limit_ms, uint32_t step_ms);
+
 // One request at a time. Zero to start. gone: there is no such hardware.
 typedef struct { bool asked, gone; uint32_t at_ms; } Pace;
 

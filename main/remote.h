@@ -68,7 +68,7 @@ bool remote_unlink(Remote *r, const char *tag);   // false when it was not linke
 bool remote_linked(const Remote *r, const char *tag);
 
 // What a scan for tags has seen. Zero to start.
-typedef struct { char id[TAG_MAX]; uint32_t seen_ms; uint8_t misses; } TagSeen;
+typedef struct { char id[TAG_MAX]; uint32_t seen_ms, looked_ms; uint8_t misses; } TagSeen;
 // One look of the scan, which found tag, or "" for none. true when the tag has just come near.
 bool tag_look(TagSeen *s, const char *tag, uint32_t now_ms);
 // Writes NUL-terminated text and returns its length without the NUL; 0 if it does not fit.
