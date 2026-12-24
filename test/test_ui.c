@@ -1370,6 +1370,16 @@ static void test_storage_notices(void)
     answer(true);   // a sync counts no damaged files
     assert(says("unreadable"));
 
+    // a remote loaded from the card may be an older one: Home says so, and a sync does not take it back
+    r = make(TV, "TV", NULL);
+    boot((StoreResult){.ok = true, .from_card = true}, 1, &r);
+    assert(says("From card.\nCheck buttons"));
+    shot("home_from_card");
+    tap_text("TV");
+    go_home();
+    answer(true);
+    assert(says("From card.\nCheck buttons"));
+
     boot((StoreResult){.ok = true, .can_restore = true}, 0, NULL);
     half_restored = make(TV, "Half", NULL);
     tap_text("Restore from SD");

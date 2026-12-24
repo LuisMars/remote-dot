@@ -205,8 +205,22 @@ static bool send(const Signal *signal, int sends)
     return true;
 }
 
+static CardAway card;   // the worker's: the card is unmounted while the link starts
+
+static void ask_link(void)
+{
+    card_asked(&card, kode_file_exists("sd"), kode_uptime_ms());
+    radio_up_request();
+}
+
+// Before a job that writes to the card, which would pass it by as if there were none.
+static void wait_for_card(void)
+{
+    while (card_to_wait(&card, kode_file_exists("sd"), LINK_MS, kode_uptime_ms())) kode_delay(LOOK_MS);
+}
+
 static bool given_up(void) { return atomic_load(&cancelled); }
-static const Link LINK = {ir_ready, radio_up_request, given_up, kode_uptime_ms, kode_delay};
+static const Link LINK = {ir_ready, ask_link, given_up, kode_uptime_ms, kode_delay};
 
 // Windows follow one another at once: a press between two would be lost.
 static void listen(Answer *a)
@@ -245,16 +259,23 @@ static void work(const Job *job, Answer *a)
     case JOB_LISTEN: listen(a); return;
     case JOB_SEND:
         // a send does not wait, but it asks, so that trying again can work
-        if (!ir_ready()) radio_up_request();
+        if (!ir_ready()) ask_link();
         a->ok = send(job->signal, job->sends);
         return;
     case JOB_SAVE:
+        wait_for_card();
         if (!job->remote->file[0]) store_new_file(job->remote->file);
         a->store = store_save(job->remote);
         break;
     case JOB_SYNC: a->store = store_sync(job->library); break;
-    case JOB_RESTORE: a->store = store_restore(job->library); break;
-    case JOB_DELETE: a->store = store_delete(job->remote); break;
+    case JOB_RESTORE:
+        wait_for_card();
+        a->store = store_restore(job->library);
+        break;
+    case JOB_DELETE:
+        wait_for_card();
+        a->store = store_delete(job->remote);
+        break;
     case JOB_SETTING: {
         char value[8];
         snprintf(value, sizeof value, "%d", job->skin);
@@ -501,6 +522,6 @@ void app_main(void)
         work(&job, &answer);
         xQueueSend(answers, &answer, portMAX_DELAY);
         // ask for the link early, but after the answer: the remotes show without it
-        if (job.kind == JOB_LOAD && !ir_ready()) radio_up_request();
+        if (job.kind == JOB_LOAD && !ir_ready()) ask_link();
     }
 }

@@ -462,6 +462,7 @@ static const char *notice(char *out, size_t cap)
         snprintf(out, cap, "%d unreadable.\nAdd again", ui.store.damaged);
         return out;
     }
+    if (ui.store.from_card) return "From card.\nCheck buttons";   // that copy may be older
     return ui.store.backup_failed ? "Backup failed.\nCheck SD card" : NULL;
 }
 
@@ -1095,7 +1096,10 @@ void ui_answer(const Answer *answer)
     } else if (answer->kind == JOB_SYNC || answer->kind == JOB_RESTORE) {
         // a rebuild would drop a touch, so only for something new to show
         StoreResult store = answer->store;
-        if (answer->kind == JOB_SYNC) store.damaged = ui.store.damaged;   // only a load or a restore counts them
+        if (answer->kind == JOB_SYNC) {   // only a load or a restore tells these
+            store.damaged = ui.store.damaged;
+            store.from_card = ui.store.from_card;
+        }
         bool changed = answer->kind == JOB_RESTORE || store.damaged != ui.store.damaged ||
                        store.backup_failed != ui.store.backup_failed || store.can_restore != ui.store.can_restore;
         ui.restore_trouble = answer->kind == JOB_RESTORE && !edit_on()   // Edit says so itself
