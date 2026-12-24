@@ -7,6 +7,7 @@
 
 enum { ICON_W = 48, ICON_H = 44 };
 static uint8_t tv_pixels[ICON_W * ICON_H], fan_pixels[ICON_W * ICON_H], keys_pixels[ICON_W * ICON_H];
+static uint8_t rewind_pixels[ICON_W * ICON_H], forward_pixels[ICON_W * ICON_H];
 
 static bool in_box(float x, float y, float half_w, float half_h, float r)
 {
@@ -35,6 +36,23 @@ static bool keys_shape(float x, float y)   // four keys
     return in_box(dx, dy, 8, 8, 4) && !in_box(dx, dy, 4, 4, 1);
 }
 
+// Two triangles to the right, each the size and roundness of the play in play/pause beside them.
+static bool forward_shape(float x, float y)
+{
+    const float wide = 23, tall = 16, round = 3;   // tall: half of the height
+    for (float left = -wide; left < wide; left += wide) {
+        // inside the triangle drawn in by the rounding, or within that of its edge
+        float u = x - left, v = fabsf(y);
+        float slope = tall / wide, length = sqrtf(1 + slope * slope);
+        float past_back = round - u, past_side = (v - (tall - slope * u)) / length + round;
+        float dx = past_back > 0 ? past_back : 0, dy = past_side > 0 ? past_side : 0;
+        if (u >= 0 && u <= wide && dx * dx + dy * dy <= round * round) return true;
+    }
+    return false;
+}
+
+static bool rewind_shape(float x, float y) { return forward_shape(-x, y); }
+
 static void draw_icon(uint8_t *pixels, bool (*shape)(float, float))
 {
     for (int y = 0; y < ICON_H; y++)
@@ -50,6 +68,7 @@ static void draw_icon(uint8_t *pixels, bool (*shape)(float, float))
                                .h = ICON_H, .stride = ICON_W}, .data_size = sizeof bytes, .data = bytes}
 static const lv_image_dsc_t tv_icon = ICON(tv_pixels), fan_icon = ICON(fan_pixels);
 static const lv_image_dsc_t keys_icon = ICON(keys_pixels);
+static const lv_image_dsc_t rewind_icon = ICON(rewind_pixels), forward_icon = ICON(forward_pixels);
 
 const lv_image_dsc_t *kind_icon(Kind kind)
 {
@@ -162,6 +181,7 @@ void face(lv_obj_t *o, const Slot *slot)
     static const struct { const char *id, *symbol; } SYMBOLS[] = {
         {"up", LV_SYMBOL_UP},       {"down", LV_SYMBOL_DOWN},  {"left", LV_SYMBOL_LEFT},
         {"right", LV_SYMBOL_RIGHT}, {"home", LV_SYMBOL_HOME},  {"play", LV_SYMBOL_PLAY " " LV_SYMBOL_PAUSE},
+        {"pause", LV_SYMBOL_PAUSE},
     };
     const char *id = slot->id;
     bool up;
@@ -175,6 +195,11 @@ void face(lv_obj_t *o, const Slot *slot)
     }
     if (is(id, "power")) { put_icon(o, &kui_glyph_power_40, lv_color_to_u32(lv_obj_get_style_text_color(o, 0))); return; }
     if (is(id, "mute")) { put_icon(o, &kui_glyph_spk0_40, lv_color_to_u32(lv_obj_get_style_text_color(o, 0))); return; }
+    if (is(id, "rewind") || is(id, "forward")) {
+        put_icon(o, is(id, "rewind") ? &rewind_icon : &forward_icon,
+                 lv_color_to_u32(lv_obj_get_style_text_color(o, 0)));
+        return;
+    }
     for (size_t i = 0; i < sizeof SYMBOLS / sizeof SYMBOLS[0]; i++)
         if (is(id, SYMBOLS[i].id)) { put_word(o, SYMBOLS[i].symbol, &lv_font_montserrat_32); return; }
     if (!strncmp(id, "speed_", 6)) put_word(o, id + 6, &kui_font_title);
@@ -233,4 +258,6 @@ void faces_init(void)
     draw_icon(tv_pixels, tv_shape);
     draw_icon(fan_pixels, fan_shape);
     draw_icon(keys_pixels, keys_shape);
+    draw_icon(forward_pixels, forward_shape);
+    draw_icon(rewind_pixels, rewind_shape);
 }

@@ -2595,6 +2595,27 @@ static void test_teach_again(void)
     assert(says("Add button") && !says("Teach buttons"));
 }
 
+// The faces of the playback buttons, drawn like the play and pause the soundbar has.
+static void test_playback_icons(void)
+{
+    static const Slot slots[] = {{"rewind", "Rewind", true, false}, {"play", "Play/Pause", false, false},
+                                 {"forward", "Forward", true, false}, {"pause", "Pause", false, false}};
+    boot(FINE, 0, NULL);
+    lv_obj_clean(lv_screen_active());
+    lv_obj_t *keys[4];
+    for (int i = 0; i < 4; i++) {
+        keys[i] = box(lv_screen_active(), 37 + i * 108, 150, 100, 100);
+        fill(keys[i], KEY, 28);
+        lv_obj_set_style_text_color(keys[i], lv_color_hex(TEXT), 0);
+        face(keys[i], &slots[i]);
+    }
+    assert(lv_obj_check_type(lv_obj_get_child(keys[0], 0), &lv_image_class));
+    assert(lv_obj_check_type(lv_obj_get_child(keys[2], 0), &lv_image_class));
+    assert(!strcmp(lv_label_get_text(lv_obj_get_child(keys[3], 0)), LV_SYMBOL_PAUSE));
+    usable("playback_icons");
+    capture("playback_icons");
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "build-sim";
@@ -2609,6 +2630,7 @@ int main(int argc, char **argv)
     lv_indev_set_read_cb(pointer, read_touch);
     lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
 
+    test_playback_icons();
     test_home();
     test_slots();
     test_keys();
